@@ -391,9 +391,11 @@
 ; is padded to its own alignment.
 (t:xdefns "struct s1 { int a; char b; int c; }; ")
 (t:check 'dc-struct-size   (get 's1 'c:structtype) '(struct s1 24 8))
-(t:check 'dc-member-a      (caddr (get 'a 'c:member)) 0)
-(t:check 'dc-member-b      (caddr (get 'b 'c:member)) 8)
-(t:check 'dc-member-c      (caddr (get 'c 'c:member)) 16)
+; the member property holds a LIST of entries keyed by aggregate --
+; one name may be a member of several structs, as units.c has it
+(t:check 'dc-member-a      (caddr (car (get 'a 'c:member))) 0)
+(t:check 'dc-member-b      (caddr (car (get 'b 'c:member))) 8)
+(t:check 'dc-member-c      (caddr (car (get 'c 'c:member))) 16)
 
 (t:xdefns "union u1 { int a1; char b1; }; ")
 (t:check 'dc-union-size (get 'u1 'c:uniontype) '(union u1 8 8))

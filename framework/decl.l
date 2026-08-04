@@ -75,9 +75,15 @@
 		; prepends them as expression statements.
 		(c:get c)
 		(cond
+			; EXTENSION: an initialised block static -- col and deroff
+			; keep state this way -- fills its hidden file-scope object
+			; once, at load time, through the same constant-expression
+			; machinery file scope uses.  Not an assignment per call.
 			((and (eq c '|=|) (eq c:where 'at-local) (eq s 'static))
-				(c:error "an initialised static local is not supported")
-				(c:binexpr 1)
+				(prog (g e)
+					(setq g (caddr (get c:name 'c:local)))
+					(setq e (assq g c:globals))
+					(rplaca (cdddr e) (c:initialiser)))
 				(c:get c))
 			((and (eq c '|=|) (eq c:where 'at-local))
 				(setq c:linits
@@ -214,12 +220,26 @@
 					(c:defn n 'c:global (list 'var 'extern c:curtype)))
 				t)
 			((eq c:where 'at-local)
+				; EXTENSION: local names are function-flat here.  od
+				; declares unsigned short sn in two disjoint case-arm
+				; blocks; the same type reuses the same slot.  A
+				; redeclaration at a DIFFERENT type is still refused.
+				(cond
+					((and (get n 'c:local)
+					      (eq (car (get n 'c:local)) 'local)
+					      (eq (cadr (get n 'c:local)) c:curtype))
+						(return t)))
 				(c:defn n 'c:local (list 'local c:curtype c:localoff))
 				(setq c:localoff
 					(c:align c:localoff (c:sizeof c:curtype) c:alignval))
 				(setq c:locals (cons n c:locals))
 				t)
 			((eq c:where 'at-arg)
+				; K&R adjusts an array parameter to a pointer to its
+				; element (echo declares char *argv[] and then says
+				; argv++), and a function parameter to a pointer
+				(and (get (car c:curtype) 'c:arraydim)
+					(setq c:curtype (c:findtype 'ptr-to (cdr c:curtype))))
 				; The name is already on c:args from the K&R parameter
 				; list; this fills in its type.
 				(c:defn n 'c:arg (list 'arg c:curtype 0))
@@ -236,7 +256,7 @@
 					(cond
 						((eq aggtype 'struct)
 							(setq c:offset (c:align c:offset 0 c:alignval))
-							(c:defn n 'c:member
+							(c:addmember n
 								(list c:aggname c:curtype c:offset))
 							; the ordered member list drives braced
 							; initialisers in the code generator
@@ -246,7 +266,7 @@
 							(setq c:offset (sum c:offset sz)))
 						(t
 							; every union member starts at zero
-							(c:defn n 'c:member (list c:aggname c:curtype 0))
+							(c:addmember n (list c:aggname c:curtype 0))
 							(setq c:memberlist
 								(nconc c:memberlist
 									(ncons (list n c:curtype 0))))
@@ -299,13 +319,28 @@
 				(setq c:structalign (max c:structalign 8))))
 		(cond
 			(n
-				(c:defn n 'c:member
+				(c:addmember n
 					(list c:aggname (list 'c:bitfield w c:bitpos) c:bitbase))
 				(setq c:memberlist
 					(nconc c:memberlist
 						(ncons (list n (list 'c:bitfield w c:bitpos)
 							c:bitbase))))))
 		(setq c:bitpos (sum c:bitpos w))
+		(return t))))
+
+; EXTENSION: one name may be a member of any number of aggregates --
+; units gives factor and dim to struct table and struct prefix alike,
+; as all 1979 C does.  The property holds a list of entries keyed by
+; aggregate; a second member of the SAME aggregate is still an error.
+(def c:addmember (lambda (n e)
+	(prog (old)
+		(setq old (get n 'c:member))
+		; an entry from the older single-entry writers reads as one
+		(and old (fixp (caddr old)) (setq old (ncons old)))
+		(cond
+			((and old (assq (car e) old))
+				(c:error 'member n "already defined"))
+			(t (putprop n (cons e old) 'c:member)))
 		(return t))))
 
 (def c:defn (lambda (n p v)
@@ -450,6 +485,7 @@
 			; EXTENSION: unsigned is int-sized; short is a 16-bit width
 			((eq ca 'unsigned) (setq c:alignval 8) 8)
 			((eq ca 'short) (setq c:alignval 2) 2)
+			((eq ca 'ushort) (setq c:alignval 2) 2)
 			((memq ca '(ftn-ret int ptr-to enum)) (setq c:alignval 8) 8)
 			((setq x (get ca 'c:arraydim))
 				(times x (c:sizeof (cdr typ))))
@@ -470,6 +506,11 @@
 	(prog (d n m)
 		(setq d (get (car ty) 'c:arraydim))
 		(cond ((or (null d) (not (zerop d))) (return ty)))
+		; braces may enclose the string: char dayw[] = { "..." }
+		(and (eq (car v) 'init-list)
+		     (null (cdr (cadr v)))
+		     (eq (car (car (cadr v))) 'init-str)
+		     (setq v (car (cadr v))))
 		(setq n (cond
 			((eq (car v) 'init-str)
 				(add1 (length (explode (cadr v)))))

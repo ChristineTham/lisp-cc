@@ -167,18 +167,38 @@
 ; expression's type, which is not known until semantic analysis. Only the
 ; parenthesised type form and a bare identifier are supported.
 (def c:sizeofexpr (lambda nil
-	(prog (c nx ty c2)
+	(prog (c nx ty c2 c3)
 		(c:get c)
 		(cond
 			((eq c '|(|)
 				(c:get nx)
-				(c:unget nx)
 				(cond
 					((c:typestart nx)
+						(c:unget nx)
 						(setq ty (c:typename))
 						(c:expect '|)|)
 						(return (c:sizeof ty)))
-					(t (c:unget c))))
+					; sizeof(x): the parens change nothing -- the
+					; DECLARED type, whole array and all
+					((and (c:ident nx) (setq ty (c:identtype nx)))
+						(c:get c2)
+						(cond
+							((not (eq c2 '|)|))
+								(c:unget c2)
+								(c:unget nx)
+								(c:unget c))
+							(t
+								(c:get c3)
+								(c:unget c3)
+								(cond
+									((memq c3 '(|[| |.| |->| |(|))
+										(c:unget c2)
+										(c:unget nx)
+										(c:unget c))
+									(t (return (c:sizeof ty)))))))
+					(t
+						(c:unget nx)
+						(c:unget c))))
 			(t (c:unget c)))
 		; sizeof <identifier> gives the DECLARED type, so an array is
 		; its whole size, not the pointer it decays to -- unless postfix
@@ -480,6 +500,19 @@
 				(list 'init-sym-off nm
 					(times (c:foldconst (caddr (cadr e)))
 						(c:sizeof (cdr ty)))))
+			; name+k is the same address constant spelled the other
+			; way; v7 sort initialises field limits as nofold+128
+			((and (dtpr e) (eq (car e) '|+|)
+			      (c:ident (cadr e))
+			      (get (cadr e) 'c:global))
+				(setq nm (cadr e))
+				(setq ty (caddr (get nm 'c:global)))
+				(list 'init-sym-off nm
+					(times (c:foldconst (caddr e))
+						(cond
+							((get (car ty) 'c:arraydim)
+								(c:sizeof (cdr ty)))
+							(t 1)))))
 			(t (list 'init-int (c:foldconst e))))))))
 
 ; NOTE: this is a separate function because a prog label may not sit

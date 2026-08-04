@@ -121,8 +121,14 @@
 			(c:error rident "is not an aggregate member in expression"))
 		(setq left (cdr left))
 		(setq ltype (cadr left))
+		; the property may hold one entry (the 1987 writers) or a
+		; list keyed by aggregate (a name that is a member of several
+		; structs, as units' factor and dim are); pick this one's
+		(or (fixp (caddr rmem))
+			(setq rmem (assq (cdr ltype) rmem)))
 		(or
 			(and
+				rmem
 				(eq (car ltype) 'ptr-to)
 				(eq (cdr ltype) (car rmem)))
 			(c:error "bad accessing of aggregate member"))
@@ -201,7 +207,13 @@
 			((eq ltype c:typeunsigned)
 				(setq right (c:convint right "illegal assignment"))
 				(setq ltype c:typeunsigned))
+			; an enum slot stores like an int slot
+			((eq (car ltype) 'enum)
+				(setq right (c:convint right "illegal assignment")))
 			((eq ltype c:typeshort)
+				(setq right (c:convint right "illegal assignment"))
+				(setq op 'lshort ltype c:typeint))
+			((eq ltype c:typeushort)
 				(setq right (c:convint right "illegal assignment"))
 				(setq op 'lshort ltype c:typeint))
 			; EXTENSION: floating stores.  A double slot takes the value
@@ -225,6 +237,15 @@
 					(cdr left) (cdr right) (c:sizeof ltype))))
 			((eq ltype rtype))
 			((and (eq (car ltype) 'ptr-to) (c:null right)))
+			; K&R's other direction: an int -- often a value that was
+			; a pointer all along, back from an implicitly-declared
+			; function like tsort's findloop -- stores into a pointer
+			((and (eq (car ltype) 'ptr-to)
+			      (memq rtype (list c:typeint c:typechar c:typebool
+					c:typeunsigned c:typeshort)))
+				(setq right (c:convint right "illegal assignment")))
+			; ...and pointers of different breeds assign with a nod
+			((and (eq (car ltype) 'ptr-to) (eq (car rtype) 'ptr-to)))
 			(t (c:error "type mismatch in assignment")))
 		(return (list nil op ltype (cdr left) (cdr right))))))
 
@@ -540,6 +561,14 @@
 		; else it converted the wrong operand or failed outright.
 		(return (cond
 			((eq type c:typeint) expr)
+			; K&R lets a pointer stand where an int is wanted -- the
+			; word is the same width -- and 1979 code leans on it:
+			; tsort compares list pointers with NULL through compsem,
+			; sort files pointers in int cells.  The bits carry over.
+			((eq (car type) 'ptr-to) expr)
+			; an enum value is an int wearing a name tag (tsort keeps
+			; the liveness of a node in an anonymous member enum)
+			((eq (car type) 'enum) expr)
 			((eq type c:typechar) (c:rchar expr))
 			((eq type c:typebool) (c:btoi expr))
 			; EXTENSION: unsigned passes through with its type intact --
@@ -548,6 +577,8 @@
 			; promote to int like char.
 			((eq type c:typeunsigned) expr)
 			((eq type c:typeshort) (c:rshort expr))
+			; EXTENSION: unsigned short reads zero-extend
+			((eq type c:typeushort) (c:rushort expr))
 			; EXTENSION: double narrows by truncation toward zero, the
 			; K&R rule; a float object is read, widened, then truncated
 			((eq type c:typedouble)
@@ -594,6 +625,9 @@
 ; EXTENSION: short reads promote to int, exactly as char does
 (def c:rshort (lambda (expr)
 	(list nil 'rshort c:typeint (cdr expr))))
+
+(def c:rushort (lambda (expr)
+	(list nil 'rushort c:typeint (cdr expr))))
 
 ; is this an integer-family type once promoted?
 (def c:unsp (lambda (ty) (eq ty c:typeunsigned)))

@@ -155,7 +155,9 @@
 ; semantic layer guarantees every floating operand reaches here as a
 ; double -- floats exist only in storage.
 (def a:dblp (lambda (ty) (eq ty c:typedouble)))
-(def a:shortp (lambda (ty) (eq ty c:typeshort)))
+(def a:shortp (lambda (ty)
+	(or (eq ty c:typeshort) (eq ty c:typeushort))))
+(def a:ushortp (lambda (ty) (eq ty c:typeushort)))
 (def a:aggp (lambda (ty)
 	(and (dtpr ty) (memq (car ty) '(struct union)))))
 
@@ -300,6 +302,7 @@
 (def a:load (lambda (ty)
 	(cond
 		((a:charp ty) (a:out "	ldrsb	x0, [x0]"))
+		((a:ushortp ty) (a:out "	ldrh	w0, [x0]"))
 		((a:shortp ty) (a:out "	ldrsh	x0, [x0]"))
 		((a:dblp ty) (a:out "	ldr	d0, [x0]"))
 		(t (a:out "	ldr	x0, [x0]")))))
@@ -363,6 +366,15 @@
 					(t
 						(a:val (caddr e))
 						(a:out "	sxth	x0, w0"))))
+			; and its unsigned face: zero-extend
+			((eq op 'rushort)
+				(cond
+					((memq (car (caddr e)) '(local arg global |->|))
+						(a:addr (caddr e))
+						(a:out "	ldrh	w0, [x0]"))
+					(t
+						(a:val (caddr e))
+						(a:out "	uxth	w0, w0"))))
 			; unsigned value -> double value
 			((eq op 'utod)
 				(a:val (caddr e))
@@ -1122,6 +1134,11 @@
 					(setq r (nconc r (ncons (cons (cadddr s) (a:caselab s)))))
 					(setq s (car (cddddr s)))
 					(go chain))
+				; a goto label may sit in the chain -- grep says
+				; defchar: default: -- and the hunt walks through it
+				((eq (car s) 'label)
+					(setq s (car (cddddr s)))
+					(go chain))
 				((eq (car s) 'default)
 					(setq s (cadddr s))
 					(go chain))))
@@ -1143,6 +1160,9 @@
 				((eq (car s) 'default)
 					(or r (setq r (a:caselab s)))
 					(setq s (cadddr s))
+					(go chain))
+				((eq (car s) 'label)
+					(setq s (car (cddddr s)))
 					(go chain))
 				((eq (car s) 'case)
 					(setq s (car (cddddr s)))
@@ -1271,6 +1291,12 @@
 							(setq i (add1 i)))))))
 		(a:stat sem)
 		(a:label a:retlab)
+		; v7's crt0 called exit when main returned, so stdio always
+		; flushed on the way out.  The host runtime does not flush the
+		; v7 library's buffers, so main gets the crt0 contract here:
+		; its return value leaves through exit.
+		(and (eq n 'main)
+			(a:out "	bl	" (a:name 'exit)))
 		(a:out "	mov	sp, x29")
 		(a:out "	ldp	x29, x30, [sp], #16")
 		(a:out "	ret")
@@ -1355,6 +1381,12 @@
 	(prog (dim esz l done)
 		(setq dim (get (car ty) 'c:arraydim))
 		(return (cond
+			; char buf[] = { "text" } -- braces around the string
+			((and dim (a:charp (cdr ty))
+			      (eq (car v) 'init-list)
+			      (null (cdr (cadr v)))
+			      (eq (car (car (cadr v))) 'init-str))
+				(a:initval ty (car (cadr v))))
 			; char buf[] = "text"
 			((and dim (a:charp (cdr ty)) (eq (car v) 'init-str))
 				(a:out "	.asciz	\"" (a:escape (cadr v)) "\"")

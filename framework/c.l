@@ -466,10 +466,13 @@
 		(setq nx (c:scan1))
 		(cond
 			((eq nx 'unsigned) (setq best 'unsigned) (go loop))
-			((and (eq nx 'short) (not (eq best 'unsigned)))
-				(setq best 'short)
+			; EXTENSION: unsigned short is the synthetic base ushort;
+			; dropping the short here made od's words 8 bytes wide
+			((and (eq nx 'short) (eq best 'unsigned))
+				(setq best 'ushort)
 				(go loop))
-			((memq nx '(long signed int short)) (go loop))
+			((eq nx 'short) (setq best 'short) (go loop))
+			((memq nx '(long signed int)) (go loop))
 			(t (c:unget nx) (return best))))))
 
 (def c:scan (lambda nil
@@ -585,7 +588,10 @@
 
 ; float and double added as EXTENSIONS: K&R has them, Tiny C did not.
 ; c:init builds c:typefloat and c:typedouble from this list unchanged.
-(setq c:base-types '(char int void float double unsigned short))
+; ushort is not a keyword: the scanner never produces it.  It is the
+; fold of the two-token base "unsigned short" (od.c stores its words
+; that way), synthesised by c:basepair in the declaration parsers.
+(setq c:base-types '(char int void float double unsigned short ushort))
 (setq c:storage-classes '(extern static register typedef))
 (setq c:keywords '(char int void float double extern static register typedef
 	struct union enum sizeof if else while do for switch
