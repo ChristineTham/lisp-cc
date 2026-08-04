@@ -206,6 +206,15 @@
 			((eq ltype c:typefloat)
 				(setq right (c:convdouble right "illegal assignment"))
 				(setq op 'lfloat ltype c:typedouble))
+			; EXTENSION (V7, not K&R-1978): whole-structure assignment.
+			; Both sides must be objects of the SAME aggregate type; the
+			; store is a block copy sized by the type.
+			((and (eq ltype rtype)
+			      (memq (car ltype) '(struct union)))
+				(or (car right)
+					(c:error "structure assignment needs an object"))
+				(return (list nil 'sassign ltype
+					(cdr left) (cdr right) (c:sizeof ltype))))
 			((eq ltype rtype))
 			((and (eq (car ltype) 'ptr-to) (c:null right)))
 			(t (c:error "type mismatch in assignment")))

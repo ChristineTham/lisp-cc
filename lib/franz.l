@@ -117,6 +117,17 @@
 
 (def do (macro (form)
 	(prog (specs endf body vars inits svars steps tmps tag stepform)
+		; MACLISP SUBSET: the old-style spelling
+		;	(do var init step endtest body...)
+		; rewrites into the new-style form and falls through.
+		(cond
+			((and (cdr form) (symbolp (cadr form)) (cadr form))
+				(setq form
+					(cons 'do
+						(cons (ncons (list (cadr form)
+								(caddr form) (cadddr form)))
+							(cons (ncons (car (cddddr form)))
+								(cdr (cddddr form))))))))
 		(setq
 			specs (cadr form)
 			endf  (caddr form)

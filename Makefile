@@ -25,7 +25,7 @@ BLCFLAGS = -std=gnu89 -O2 -fwrapv -fno-builtin -nostdinc -Iinclude \
 	-Wno-deprecated-non-prototype -Wno-return-type \
 	-Wno-incompatible-library-redeclaration
 
-.PHONY: all interp test test-bl test-cc test-cc-bl test-elf test-all bootstrap repl repl-bl clean
+.PHONY: all interp test test-bl test-cc test-cc-bl test-elf test-ml test-all bootstrap repl repl-bl clean
 
 all: interp $(BL)
 
@@ -75,7 +75,18 @@ test-cc-bl: $(BL)
 test-elf: $(BL)
 	@test/run-elf.sh $(BL)
 
-test-all: test test-bl test-cc test-cc-bl test-elf
+# The MacLisp-flavoured subset: backquote and *catch/*throw live in
+# brucelisp's reader and C core, so this suite runs under bl alone.
+test-ml: $(BL)
+	@printf '(load "test/run-maclisp.l")\n' | $(BL) 2>&1 > test/.last-run-ml; \
+	cat test/.last-run-ml; \
+	if grep -q 'FAILURES: 0' test/.last-run-ml; then \
+		echo "PASS (maclisp subset)"; \
+	else \
+		echo "*** TESTS FAILED ***"; exit 1; \
+	fi
+
+test-all: test test-bl test-cc test-cc-bl test-elf test-ml
 
 # The self-hosting proof: the compiler builds its own interpreter, the
 # result passes every suite, and recompiling through it reproduces the

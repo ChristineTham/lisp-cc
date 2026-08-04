@@ -48,18 +48,33 @@ struct O {
  * an identifier called nil.
  */
 O *nilo, *tee, *lam, *nlam, *lex, *mac, *quot, *dot, *eofo;
+O *unqo, *splo, *conso, *appendo;	/* backquote machinery */
 O *oblist[1021];
 O *argv_[256];
 int argn_;				/* top of the lexpr argument stack */
 int argbase_;				/* base of the current lexpr frame */
 
 int *ejmp;			/* innermost errset: a JBLEN int buffer */
+
+/*
+ * *catch and *throw, maclisp style.  each catch frame remembers its
+ * setjmp buffer (living in scatch's own C frame), the binding depth
+ * and the lexpr argument depth, so a throw unwinds both stacks.
+ */
+#define NCATCH 200
+O *cattag[NCATCH];
+int *catjb[NCATCH];
+int catbsp[NCATCH];
+int catan[NCATCH];
+int catchsp;
+O *thrownv;
 char errbuf[256];
 char nmbuf[64];			/* nameof's fixnum buffer */
 int topjb[JBLEN];		/* the top level errset buffer */
 
 O *ev(), *mk(), *intern(), *rd(), *cons(), *fix(), *str_(), *ap();
 O *evlis(), *prg(), *car_(), *cdr_(), *cxr(), *loadf(), *copylist();
+O *bq(), *list2(), *list3(), *subst1();
 char *strsave(), *nameof();
 pr(), bind(), unbind(), pratom(), unrdc(), defsub(), init();
 diag(), pnum(), numstr();
@@ -465,7 +480,53 @@ rd()
 		return rdstr();
 	if(c == '\'')
 		return cons(quot, cons(rd(), nilo));
+	/*
+	 * backquote, expanded at read time into cons/append calls, the
+	 * classic maclisp way; , and ,@ are read as markers that bq()
+	 * consumes.  (maclisp subset -- see brucelisp/README.md.)
+	 */
+	if(c == '`')
+		return bq(rd());
+	if(c == ','){
+		c = rdc();
+		if(c == '@')
+			return cons(splo, cons(rd(), nilo));
+		unrdc(c);
+		return cons(unqo, cons(rd(), nilo));
+	}
 	return rdtok(c);
+}
+
+O *
+list2(a, b)
+	O *a, *b;
+{
+	return cons(a, cons(b, nilo));
+}
+
+O *
+list3(a, b, c)
+	O *a, *b, *c;
+{
+	return cons(a, cons(b, cons(c, nilo)));
+}
+
+O *
+bq(x)
+	O *x;
+{
+	if(x == 0 || x->t != CONS){
+		if(x == nilo || x->t == FIX || x->t == STR)
+			return x;
+		return list2(quot, x);
+	}
+	if(A(x) == unqo)
+		return A(D(x));
+	if(A(x) == splo)
+		err(",@ outside a list", (O *)0);
+	if(A(x)->t == CONS && A(A(x)) == splo)
+		return list3(appendo, A(D(A(x))), bq(D(x)));
+	return list3(conso, bq(A(x)), bq(D(x)));
 }
 
 /* -------------------------------------------------------------- printer */
@@ -1013,6 +1074,99 @@ static O *fmapc(a) O *a;
 }
 
 static O *fapply(a) O *a; { return ap(arg1(a), arg2(a)); }
+static O *ffuncall(a) O *a;
+{
+	if(a == nilo)
+		err("funcall of nothing", (O *)0);
+	return ap(A(a), D(a));
+}
+
+static O *fassq(a) O *a;
+{
+	O *x, *l;
+
+	x = arg1(a);
+	for(l = arg2(a); l != nilo; l = cdr_(l))
+		if(A(l)->t == CONS && A(A(l)) == x)
+			return A(l);
+	return nilo;
+}
+
+/* delq strips by eq, delete by equal; both are destructive */
+static O *fdelq(a) O *a;
+{
+	O *x, *l, *p;
+
+	x = arg1(a);
+	l = arg2(a);
+	while(l != nilo && A(l) == x)
+		l = D(l);
+	for(p = l; p != nilo && D(p) != nilo; ){
+		if(A(D(p)) == x)
+			D(p) = D(D(p));
+		else
+			p = D(p);
+	}
+	return l;
+}
+
+static O *fdelete(a) O *a;
+{
+	O *x, *l, *p;
+
+	x = arg1(a);
+	l = arg2(a);
+	while(l != nilo && eqp(A(l), x))
+		l = D(l);
+	for(p = l; p != nilo && D(p) != nilo; ){
+		if(eqp(A(D(p)), x))
+			D(p) = D(D(p));
+		else
+			p = D(p);
+	}
+	return l;
+}
+
+static O *fnreverse(a) O *a;
+{
+	O *l, *prev, *nx;
+
+	prev = nilo;
+	for(l = arg1(a); l != nilo && l->t == CONS; l = nx){
+		nx = D(l);
+		D(l) = prev;
+		prev = l;
+	}
+	return prev;
+}
+
+static O *flast(a) O *a;
+{
+	O *l;
+
+	l = arg1(a);
+	if(l == nilo)
+		return nilo;
+	while(D(l) != nilo && D(l)->t == CONS)
+		l = D(l);
+	return l;
+}
+
+O *
+subst1(nw, old, tree)
+	O *nw, *old, *tree;
+{
+	if(eqp(tree, old))
+		return nw;
+	if(tree == nilo || tree->t != CONS)
+		return tree;
+	return cons(subst1(nw, old, A(tree)), subst1(nw, old, D(tree)));
+}
+
+static O *fsubst(a) O *a;
+{
+	return subst1(arg1(a), arg2(a), arg3(a));
+}
 static O *fevl(a) O *a; { return ev(arg1(a)); }
 
 static O *fget(a) O *a;
@@ -1261,8 +1415,32 @@ static O *fmin(a) O *a;
 	return fix(v);
 }
 
-static O *flessp(a) O *a; { return bool_(ival(arg1(a)) < ival(arg2(a))); }
-static O *fgreaterp(a) O *a; { return bool_(ival(arg1(a)) > ival(arg2(a))); }
+/* n-ary, maclisp style: strictly monotone across all arguments */
+static O *flessp(a) O *a;
+{
+	long v;
+
+	v = ival(arg1(a));
+	for(a = D(a); a != nilo; a = D(a)){
+		if(v >= ival(A(a)))
+			return nilo;
+		v = ival(A(a));
+	}
+	return tee;
+}
+
+static O *fgreaterp(a) O *a;
+{
+	long v;
+
+	v = ival(arg1(a));
+	for(a = D(a); a != nilo; a = D(a)){
+		if(v <= ival(A(a)))
+			return nilo;
+		v = ival(A(a));
+	}
+	return tee;
+}
 static O *fzerop(a) O *a; { O *x; x=arg1(a); return bool_(x!=nilo&&x->t==FIX&&x->u.i==0); }
 
 static O *flsh(a) O *a;
@@ -1518,6 +1696,7 @@ static O *serrset(f) O *f;
 {
 	int here[JBLEN];
 	int *sv;
+	int c0;
 	struct pjmp *pv;
 	O *r;
 	int b0, quiet;
@@ -1525,12 +1704,14 @@ static O *serrset(f) O *f;
 	sv = ejmp;
 	pv = pjs;
 	b0 = bsp;
+	c0 = catchsp;			/* catches opened inside die with us */
 	quiet = D(D(f)) != nilo && car_(cdr_(cdr_(f))) == nilo;
 	ejmp = here;
 	if(setjmp(here)){
 		ejmp = sv;
 		pjs = pv;
 		unbind(b0);
+		catchsp = c0;
 		if(!quiet)
 			diag(errbuf);
 		return nilo;
@@ -1570,6 +1751,55 @@ static O *sprogv(f) O *f;
 		r = ev(A(f));
 	unbind(b0);
 	return r;
+}
+
+/*
+ * (*catch tag body...) and (*throw tag val), maclisp style.  the
+ * setjmp buffer lives in scatch's own C frame, which is alive for
+ * exactly as long as the catch is established -- the reason this
+ * cannot be a veneer.
+ */
+static O *scatch(f) O *f;
+{
+	O *tag, *r, *b;
+	int jb[JBLEN];
+
+	tag = ev(car_(cdr_(f)));
+	if(catchsp >= NCATCH)
+		err("catch stack overflow", (O *)0);
+	cattag[catchsp] = tag;
+	catjb[catchsp] = jb;
+	catbsp[catchsp] = bsp;
+	catan[catchsp] = argn_;
+	catchsp++;
+	if(setjmp(jb)){
+		catchsp--;
+		unbind(catbsp[catchsp]);
+		argn_ = catan[catchsp];
+		return thrownv;
+	}
+	r = nilo;
+	for(b = cdr_(cdr_(f)); b != nilo; b = D(b))
+		r = ev(A(b));
+	catchsp--;
+	return r;
+}
+
+static O *sthrow(f) O *f;
+{
+	O *tag, *val;
+	int i;
+
+	tag = ev(car_(cdr_(f)));
+	val = ev(car_(cdr_(cdr_(f))));
+	for(i = catchsp - 1; i >= 0; i--)
+		if(cattag[i] == tag){
+			thrownv = val;
+			catchsp = i + 1;
+			longjmp(catjb[i], 1);
+		}
+	err("throw: no catch for tag", tag);
+	return nilo;
 }
 
 /* trace is a no-op; see brucelisp/README.md */
@@ -1637,6 +1867,9 @@ struct fe subs[] = {
 	{"member", fmember}, {"assoc", fassoc}, {"append", fappend},
 	{"nconc", fnconc}, {"reverse", freverse}, {"mapcar", fmapcar},
 	{"mapc", fmapc}, {"map", fmapc}, {"apply", fapply},
+	{"funcall", ffuncall}, {"assq", fassq}, {"delq", fdelq},
+	{"delete", fdelete}, {"nreverse", fnreverse}, {"last", flast},
+	{"subst", fsubst},
 	{"eval", fevl}, {"get", fget}, {"putprop", fputprop},
 	{"remprop", fremprop}, {"plist", fplist}, {"getd", fgetd},
 	{"putd", fputd}, {"boundp", fboundp}, {"set", fset},
@@ -1667,6 +1900,8 @@ struct fe fsubs[] = {
 	{"or", sor}, {"setq", ssetq}, {"def", sdef},
 	{"prog", sprog}, {"go", sgo}, {"return", sreturn},
 	{"errset", serrset}, {"err", serr}, {"trace", strace},
+	{"*catch", scatch}, {"*throw", sthrow},
+	{"catch", scatch}, {"throw", sthrow},
 	{"untrace", strace}, {"progv", sprogv}, {0, 0}
 };
 
@@ -1685,6 +1920,10 @@ init()
 	quot = intern("quote");
 	dot = intern("$dot$");
 	eofo = intern("$eof$");
+	unqo = intern("$unquote$");
+	splo = intern("$splice$");
+	conso = intern("cons");
+	appendo = intern("append");
 	for(i = 0; subs[i].fenm; i++)
 		defsub(subs[i].fenm, subs[i].fef, SUB);
 	for(i = 0; fsubs[i].fenm; i++)
@@ -1744,8 +1983,10 @@ main(argc, argv)
 	pback = -2;
 	for(;;){
 		ejmp = topjb;
-		if(setjmp(topjb))
+		if(setjmp(topjb)){
+			catchsp = 0;
 			diag(errbuf);
+		}
 		for(;;){
 			o = rd();
 			if(o == eofo)

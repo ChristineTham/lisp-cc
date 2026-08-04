@@ -148,11 +148,36 @@ than guessed. Anything expressible in Lisp is left to
 | I/O | `princ print terpr read readc fileopen close filestat load exit` |
 | Other | `apply eval arg` |
 
+## The MacLisp-flavoured subset
+
+By design a **useful subset, with no compatibility claim**. The C core
+provides read-time backquote (`` ` `` `,` `,@` expanded into cons/append,
+the classic MacLisp way), `*catch`/`*throw` (each catch frame owns a setjmp
+buffer in `scatch`'s C frame and a throw unwinds the binding and lexpr
+stacks), `funcall`, `assq`, `delq`, `delete`, `nreverse`, `last`, `subst`,
+and n-ary `lessp`/`greaterp`. [`lib/maclisp.l`](../lib/maclisp.l) adds the
+comfortably-Lisp layer — `maplist`, `mapcan`, `prog1`/`prog2`, `sublis`,
+`sort`, `neq` — plus portable fallbacks so the same code runs under
+PC-LISP, and the shared `do` macro accepts the old-style
+`(do var init step endtest body...)` spelling. `make test-ml` runs the
+subset suite, and the bootstrap runs it again under the self-compiled
+interpreter.
+
+Deliberately **not** attempted: bignums, flonums, arrays and hunks,
+readtables beyond backquote, obarrays, fasl, NCOMPLR, and the PDP-10
+system interface. Those are what "full MacLisp" would mean, and this
+is not that.
+
 ## What it does not implement
 
 Deliberately, under "just enough":
 
-- **No garbage collector** (see above).
+- **No garbage collector — a decision, not a gap.** The workload is a
+  compiler pass: read a bounded file, emit, exit. The arena never grows
+  past a few megabytes, the operating system reclaims it, and `maknum`
+  ordering stays trivially stable because nothing ever moves. A collector
+  would buy generality this program does not use at the price of the
+  hardest class of bug there is.
 - **No bignums, floats, arrays or hunks.** Fixnums are `long`. Tiny C has only
   `char`, `int` and `void`, so nothing needs more.
 - **`trace` and `untrace` are no-ops** that return their argument. They are

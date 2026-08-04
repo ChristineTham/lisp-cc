@@ -379,6 +379,26 @@
 						(a:val (caddr e))
 						(a:out "	sxtb	x0, w0"))))
 			((eq op 'sxtchar) (a:val (caddr e)))
+			; (nil sassign T laddr raddr size): whole-struct copy.
+			; Unrolled 8-byte strides with a byte tail; sizes are known
+			; at compile time and small.
+			((eq op 'sassign)
+				(prog (sz off)
+					(setq sz (car (cddddr e)))
+					(a:addr (cadddr e))		; source
+					(a:push)
+					(a:addr (caddr e))		; destination
+					(a:pop "x1")
+					(setq off 0)
+					(do () ((greaterp (sum off 8) sz))
+						(a:out "	ldr	x9, [x1, #" off "]")
+						(a:out "	str	x9, [x0, #" off "]")
+						(setq off (sum off 8)))
+					(do () ((greaterp (add1 off) sz))
+						(a:out "	ldrb	w9, [x1, #" off "]")
+						(a:out "	strb	w9, [x0, #" off "]")
+						(setq off (add1 off)))
+					(return nil)))
 			((eq op '|=|) (a:assign e))
 			((eq op 'lchar) (a:assign e))
 			((eq op 'lshort) (a:assign e))

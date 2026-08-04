@@ -35,6 +35,11 @@ test/run-cc.sh "$WORK/bl1" > "$WORK/cc.out" 2>&1
 grep -E 'compiled and ran' "$WORK/cc.out" | sed 's/^/        /'
 grep -q 'FAILURES: 0' "$WORK/cc.out" || { echo "        CC SUITE FAILED"; exit 1; }
 
+echo "rung 2c: bl1 runs the maclisp subset (catch/throw, backquote)"
+printf '(load "test/run-maclisp.l")\n' | "$WORK/bl1" > "$WORK/ml.out" 2>&1
+grep -E 'tests run' "$WORK/ml.out" | sed 's/^/        /'
+grep -q 'FAILURES: 0' "$WORK/ml.out" || { echo "        MACLISP SUITE FAILED"; exit 1; }
+
 echo "rung 3: bl1 compiles bl.c; fixed point"
 TCLISP="$WORK/bl1" bin/cc -S -o "$WORK/bl2.s" brucelisp/bl.c || exit 1
 if cmp -s "$WORK/bl1.s" "$WORK/bl2.s"; then
