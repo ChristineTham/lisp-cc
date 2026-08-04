@@ -336,6 +336,8 @@
 				x)
 			((fixp c) c)
 			((stringp c) c)
+			; EXTENSION: a float constant token, (fconst . "text")
+			((and (dtpr c) (eq (car c) 'fconst)) c)
 			((eq c 'c:eof)
 				(c:unget c)
 				(c:error "unexpected end of file in expression")
@@ -439,10 +441,16 @@
 			((eq c '|{|) (c:initlist))
 			((stringp c) (list 'init-str c))
 			((fixp c) (list 'init-int c))
+			; EXTENSION: float constants, positive and negative, still text
+			((and (dtpr c) (eq (car c) 'fconst))
+				(list 'init-fconst (cdr c)))
 			((eq c '|-|)
 				(c:get c)
 				(cond
 					((fixp c) (list 'init-int (diff 0 c)))
+					((and (dtpr c) (eq (car c) 'fconst))
+						(list 'init-fconst
+							(get_pname (implode (cons '|-| (explode (cdr c)))))))
 					(t (c:error "bad initialiser") (list 'init-int 0))))
 			((and (c:ident c)
 			      (get c 'c:global)

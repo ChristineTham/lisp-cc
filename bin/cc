@@ -64,4 +64,4 @@ if [ -n "$sflag" ]; then
 	cp "$work/$base.s" "${out:-$base.s}"
 	exit 0
 fi
-exec cc "$work/$base.s" $extra -o "${out:-a.out}"
+exec cc "$work/$base.s" $extra -lm -o "${out:-a.out}"

@@ -154,6 +154,12 @@
 
 (def c:eofp (lambda (ch) (eq ch c:eofchar)))
 
+(def c:peekc (lambda nil
+	(prog (ch)
+		(setq ch (c:getc))
+		(or (c:eofp ch) (c:ungetc ch))
+		(return ch))))
+
 ; The integer value of a character, built by c:classify above.
 (def c:charcode (lambda (ch)
 	(or (get ch 'c:code) 0)))
@@ -245,10 +251,44 @@
 			(t (or (c:eofp ch) (c:ungetc ch))
 			   (return (implode l)))))))
 
+; A float constant is carried as TEXT -- (fconst . "1.5e3") -- from here
+; to the assembler, which parses it in the .double directive.  The
+; compiler never does floating arithmetic itself, so the Lisp hosts need
+; no flonums.  K&R has no float suffixes, so none are read.
+(def c:floatrest (lambda (chars)
+	(prog (ch)
+	frac
+		(setq ch (c:getc))
+		(cond
+			((and (not (c:eofp ch)) (get ch 'c:digval))
+				(setq chars (nconc chars (ncons ch)))
+				(go frac)))
+		; not a digit: either the exponent marker or the end
+		(cond
+			((or (c:eofp ch)
+			     (not (or (eq ch (ascii 101)) (eq ch (ascii 69)))))
+				(or (c:eofp ch) (c:ungetc ch))
+				(return (cons 'fconst (c:mkstring chars)))))
+		(setq chars (nconc chars (ncons (ascii 101))))
+		(setq ch (c:getc))
+		(cond
+			((and (not (c:eofp ch))
+			      (or (eq ch (ascii 43)) (eq ch (ascii 45))))
+				(setq chars (nconc chars (ncons ch)))
+				(setq ch (c:getc))))
+	expo
+		(cond
+			((and (not (c:eofp ch)) (get ch 'c:digval))
+				(setq chars (nconc chars (ncons ch)))
+				(setq ch (c:getc))
+				(go expo)))
+		(or (c:eofp ch) (c:ungetc ch))
+		(return (cons 'fconst (c:mkstring chars))))))
+
 ; Integer constant: decimal, 0-prefixed octal, 0x hex. Any U/L suffix is
 ; accepted and discarded -- Tiny C has only int and char.
 (def c:number (lambda nil
-	(prog (ch v d)
+	(prog (ch v d chars c2)
 		(setq v 0)
 		(setq ch (c:getc))
 		(cond
@@ -260,20 +300,43 @@
 					(setq v (sum (times v 16) d)))
 				(c:intsuffix)
 				(return v))
-			; 0... octal
+			; 0... octal -- unless a . or exponent turns up, in which case
+			; the whole spelling was a decimal float all along: 0.5, 0e3,
+			; even 017.5 (EXTENSION: K&R floats)
 			((eq ch (ascii 48))
+				(setq chars (ncons (ascii 48)))
 				(do ((c (c:getc) (c:getc)))
 					((or (c:eofp c) (not (c:in 'c:octal c)))
-						(or (c:eofp c) (c:ungetc c)))
+						(or (c:eofp c) (setq c2 c)))
+					(setq chars (nconc chars (ncons c)))
 					(setq v (sum (times v 8) (get c 'c:digval))))
+				(cond
+					((and c2 (eq c2 (ascii 46)))
+						(return (c:floatrest
+							(nconc chars (ncons (ascii 46))))))
+					((and c2 (or (eq c2 (ascii 101)) (eq c2 (ascii 69))))
+						(c:ungetc c2)
+						(return (c:floatrest chars)))
+					(c2 (c:ungetc c2)))
 				(c:intsuffix)
 				(return v))
-			; decimal
+			; decimal -- or, if a . or exponent follows, a float constant,
+			; collected as text (EXTENSION: K&R floats).  NOTE: the branch
+			; runs in THIS prog so its returns leave c:number itself.
 			(t (c:ungetc ch)
 				(do ((c (c:getc) (c:getc)))
 					((or (c:eofp c) (null (setq d (get c 'c:digval))))
-						(or (c:eofp c) (c:ungetc c)))
+						(or (c:eofp c) (setq c2 c)))
+					(setq chars (nconc chars (ncons c)))
 					(setq v (sum (times v 10) d)))
+				(cond
+					((and c2 (eq c2 (ascii 46)))
+						(return (c:floatrest
+							(nconc chars (ncons (ascii 46))))))
+					((and c2 (or (eq c2 (ascii 101)) (eq c2 (ascii 69))))
+						(c:ungetc c2)
+						(return (c:floatrest chars)))
+					(c2 (c:ungetc c2)))
 				(c:intsuffix)
 				(return v))))))
 
@@ -408,6 +471,10 @@
 			((c:eofp ch) 'c:eof)
 			((c:in 'c:alpha ch) (c:name ch))
 			((get ch 'c:digval) (c:ungetc ch) (c:number))
+			; .5 is a float constant; . followed by anything else is the
+			; member operator (EXTENSION: K&R floats)
+			((and (eq ch (ascii 46)) (get (c:peekc) 'c:digval))
+				(c:floatrest (ncons (ascii 46))))
 			((eq ch c:quote) (c:string))
 			((eq ch c:tick) (c:charconst))
 			(t (c:punct ch)))))))
@@ -508,9 +575,11 @@
 ; fcc.l they define no tables of their own, they just (load 'c) and then
 ; call (c:init).
 
-(setq c:base-types '(char int void))
+; float and double added as EXTENSIONS: K&R has them, Tiny C did not.
+; c:init builds c:typefloat and c:typedouble from this list unchanged.
+(setq c:base-types '(char int void float double))
 (setq c:storage-classes '(extern static register typedef))
-(setq c:keywords '(char int void extern static register typedef
+(setq c:keywords '(char int void float double extern static register typedef
 	struct union enum sizeof if else while do for switch
 	case default return break continue long unsigned short signed))
 

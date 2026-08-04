@@ -196,10 +196,18 @@
 							(setq c:offset (c:align c:offset 0 c:alignval))
 							(c:defn n 'c:member
 								(list c:aggname c:curtype c:offset))
+							; the ordered member list drives braced
+							; initialisers in the code generator
+							(setq c:memberlist
+								(nconc c:memberlist
+									(ncons (list n c:curtype c:offset))))
 							(setq c:offset (sum c:offset sz)))
 						(t
 							; every union member starts at zero
 							(c:defn n 'c:member (list c:aggname c:curtype 0))
+							(setq c:memberlist
+								(nconc c:memberlist
+									(ncons (list n c:curtype 0))))
 							(setq c:offset (max c:offset sz))))
 					(setq c:structalign (max c:structalign c:alignval))
 					(return t)))
@@ -296,7 +304,7 @@
 ; aggtype is read as a free variable here and in c:declare above; it is
 ; bound by c:agg, this function's caller.
 (def parseagg (lambda (aggname)
-	(prog (aggelab c:aggname c:offset c:structalign c)
+	(prog (aggelab c:aggname c:offset c:structalign c c:memberlist)
 		(setq
 			aggelab (concat 'c: aggtype 'elab)
 			c:aggname (def-agg-enum aggtype aggname)
@@ -309,6 +317,7 @@
 		(cond
 			((eq c '|}|)
 				(c:add aggelab aggname)
+				(putprop aggname c:memberlist 'c:members)
 				(rplacd (cdr c:aggname)
 					(list (c:align c:offset 0 c:structalign) c:structalign))
 				(return c:aggname))
@@ -350,6 +359,9 @@
 			((eq ca 'void) 0)
 			((eq ca 'char) 1)
 			((eq ca 'c:bool) (setq c:alignval 8) 8)
+			; EXTENSION: K&R floating types
+			((eq ca 'float) (setq c:alignval 4) 4)
+			((eq ca 'double) (setq c:alignval 8) 8)
 			((memq ca '(ftn-ret int ptr-to enum)) (setq c:alignval 8) 8)
 			((setq x (get ca 'c:arraydim))
 				(times x (c:sizeof (cdr typ))))

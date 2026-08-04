@@ -19,6 +19,9 @@
 							(c:exprsem (caddr exprtree)))))
 					((c:in 'c:unop op) (c:unsem op
 						(c:exprsem (cadr exprtree))))
+					; EXTENSION: a float constant, carried as text
+					((eq op 'fconst)
+						(list nil 'fconst c:typedouble (cdr exprtree)))
 					((eq op 'cast)
 						(c:castsem (cdr exprtree)))
 					; EXTENSION, not 1987: the conditional operator.
@@ -131,7 +134,12 @@
 		(setq ltype (caddr left) rtype (caddr right))
 		(cond
 			((and (eq ltype rtype) (eq (car ltype) 'ptr-to))
-				(return (list nil op c:typebool (cdr left) (cdr right)))))
+				(return (list nil op c:typebool (cdr left) (cdr right))))
+			; EXTENSION: floating comparison, both sides in double
+			((or (c:floatish ltype) (c:floatish rtype))
+				(return (list nil op c:typebool
+					(cdr (c:convdouble left c:badcomp))
+					(cdr (c:convdouble right c:badcomp))))))
 		(setq
 			left (c:convint left c:badcomp)
 			right (c:convint right c:badcomp))
@@ -163,6 +171,13 @@
 				(and
 					(eq ltype c:typechar)
 					(setq op 'lchar ltype c:typeint)))
+			; EXTENSION: floating stores.  A double slot takes the value
+			; as computed; a float slot narrows on the way in (lfloat).
+			((eq ltype c:typedouble)
+				(setq right (c:convdouble right "illegal assignment")))
+			((eq ltype c:typefloat)
+				(setq right (c:convdouble right "illegal assignment"))
+				(setq op 'lfloat ltype c:typedouble))
 			((eq ltype rtype))
 			((and (eq (car ltype) 'ptr-to) (c:null right)))
 			(t (c:error "type mismatch in assignment")))
@@ -175,6 +190,16 @@
 			(car left)
 			(c:error "bad L-value in assop"))
 		(return (cond
+			; EXTENSION: d += x and friends, in double; a float lvalue
+			; narrows on the store.  Only + - * / make sense.
+			((c:floatish ltype)
+				(cond
+					((memq op '(|+=| |-=| |*=| |/=|))
+						(list nil 'dblassop ltype op (cdr left)
+							(cdr (c:convdouble right c:badcoerce))))
+					(t (c:error "illegal operator on a floating lvalue")
+					   (list nil 'dblassop ltype '|+=| (cdr left)
+							(list 'fconst c:typedouble "0")))))
 			((eq ltype c:typechar)
 				(list nil 'charassop c:typeint op (cdr left)
 					(cdr (c:convint right "illegal char assop"))))
@@ -215,6 +240,14 @@
 			; Pointer addition
 			((eq op '|+|) (list nil 'ptradd ltype (cdr left)
 				(cdr (c:convint right "illegal pointer addition")))))))
+		; EXTENSION: if either side is floating, both become double and
+		; the result is double.  % stays integral, as K&R requires.
+		(cond
+			((and (or (c:floatish ltype) (c:floatish rtype))
+			      (not (eq op '|%|)))
+				(return (list nil op c:typedouble
+					(cdr (c:convdouble left c:badcoerce))
+					(cdr (c:convdouble right c:badcoerce))))))
 		(return (list nil op c:typeint
 			(cdr (c:convint left c:badcoerce))
 			(cdr (c:convint right c:badcoerce)))))))
@@ -230,6 +263,11 @@
 			((eq t1 t2) t1)
 			((and (eq (car t1) 'ptr-to) (c:null b2)) t1)
 			((and (eq (car t2) 'ptr-to) (c:null b1)) t2)
+			; EXTENSION: floating arms ride in double
+			((or (c:floatish t1) (c:floatish t2))
+				(setq b1 (c:convdouble b1 "bad type in conditional"))
+				(setq b2 (c:convdouble b2 "bad type in conditional"))
+				c:typedouble)
 			(t
 				(setq b1 (c:convint b1 "bad type in conditional"))
 				(setq b2 (c:convint b2 "bad type in conditional"))
@@ -245,6 +283,10 @@
 				(list nil op (c:findtype 'ptr-to type) (cdr expr)))
 			((and (eq op '|u*|) (eq (car type) 'ptr-to))
 				(list t '|->| (cdr type) (cdr expr) 0))
+			; EXTENSION: unary minus in double when the operand floats
+			((and (eq op 'u-) (c:floatish type))
+				(list nil op c:typedouble
+					(cdr (c:convdouble expr c:badcoerce))))
 			((memq op '(u- |~|))
 				(list nil op c:typeint (cdr (c:convint expr c:badcoerce))))
 			((eq op '|!|)
@@ -252,6 +294,7 @@
 			((and (car expr) (or
 				(eq type c:typeint)
 				(eq type c:typechar)
+				(c:floatish type)
 				(eq (car type) 'ptr-to)))
 				; increment/decrement operators
 				(list t op type (cdr expr)))
@@ -272,8 +315,17 @@
 		(or (eq (car type) 'ftn-ret) (c:error "illegal function call"))
 		(setq type (cdr type))
 		(and (eq (car type) 'enum) (setq type c:typeint))
+		; EXTENSION: float arguments are promoted to double -- the K&R
+		; rule, and the only calling convention there is here.
 		(return (nconc (list nil 'call type func)
-			(mapcar '(lambda (arg) (cdr (c:exprsem arg))) (cdr call)))))))
+			(mapcar '(lambda (arg)
+					(prog (s2)
+						(setq s2 (c:exprsem arg))
+						(return (cond
+							((c:floatish (caddr s2))
+								(cdr (c:convdouble s2 "bad argument")))
+							(t (cdr s2))))))
+				(cdr call)))))))
 
 (def c:funcsem (lambda (funcname)
 	(and
@@ -292,24 +344,61 @@
 			(return (list t 'global ftype funcname)))
 		(c:error funcname "is not a function"))))
 
+; EXTENSION on top of the 1987 shape: casts between arithmetic types
+; now CONVERT rather than merely retype.  (int)d truncates toward zero,
+; (double)i widens, (float)d rounds through float precision and comes
+; back as a double value, per K&R.  Pointer and integer casts keep the
+; old retyping behaviour.
 (def c:castsem (lambda (cexpr)
-	(prog (expr type)
-		(c:castable (car cexpr))
-		(setq expr (cdr (c:exprsem (cadr cexpr))))
+	(prog (sem expr type target)
+		(setq target (car cexpr))
+		(c:castable target)
+		(setq sem (c:exprsem (cadr cexpr)))
+		(setq expr (cdr sem))
 		(setq type (cadr expr))
 		(c:castable type)
 		(return (cond
+			((eq target c:typedouble)
+				(cons nil (cdr (c:convdouble sem "bad cast"))))
+			((eq target c:typefloat)
+				(list nil 'fnarrow c:typedouble
+					(cdr (c:convdouble sem "bad cast"))))
+			((and (c:floatish type) (eq target c:typeint))
+				(cons nil (cdr (c:convint sem "bad cast"))))
+			((and (c:floatish type) (eq target c:typechar))
+				(list nil 'sxtchar c:typeint
+					(cdr (c:convint sem "bad cast"))))
 			((eq type c:typechar)
 				(rplaca (cdr expr) c:typeint)
 				(list nil 'sxtchar c:typeint expr))
-			(t 
-				(rplaca (cdr expr) (car cexpr))
+			(t
+				(rplaca (cdr expr) target)
 				(cons nil expr)))))))
 
 (def c:castable (lambda (type)
 	(cond
 		((c:in 'c:casttype (car type)) t)
 		(t (c:error "cannot cast type" type)))))
+
+; EXTENSION, not 1987: floating point, K&R style.  All floating
+; arithmetic happens in double; float is a storage width.  The compiler
+; itself never computes with floats -- constants travel as text inside
+; (fconst (double) "1.5e3") nodes and the assembler parses the spelling
+; -- so the Lisp hosts need no flonums.
+(def c:floatish (lambda (ty)
+	(or (eq ty c:typedouble) (eq ty c:typefloat))))
+
+; Produce a double-typed form: doubles pass, float objects are read and
+; widened (rfloat), integers are converted (itod).
+(def c:convdouble (lambda (expr errmsg)
+	(prog (type)
+		(setq type (caddr expr))
+		(return (cond
+			((eq type c:typedouble) expr)
+			((eq type c:typefloat)
+				(list (car expr) 'rfloat c:typedouble (cdr expr)))
+			(t (list nil 'itod c:typedouble
+				(cdr (c:convint expr errmsg)))))))))
 
 (def c:convint (lambda (expr errmsg)
 	(prog (type)
@@ -322,6 +411,13 @@
 			((eq type c:typeint) expr)
 			((eq type c:typechar) (c:rchar expr))
 			((eq type c:typebool) (c:btoi expr))
+			; EXTENSION: double narrows by truncation toward zero, the
+			; K&R rule; a float object is read, widened, then truncated
+			((eq type c:typedouble)
+				(list nil 'dtoi c:typeint (cdr expr)))
+			((eq type c:typefloat)
+				(list nil 'dtoi c:typeint
+					(cdr (c:convdouble expr errmsg))))
 			(t (c:error errmsg)))))))
 
 (def c:makebool (lambda (expr)
@@ -341,6 +437,11 @@
 			((eq type c:typechar)
 				(list '|!=| c:typebool (cdr (c:rchar (cons nil expr)))
 					(list 'integer c:typeint 0)))
+			; EXTENSION: a floating condition compares against 0.0
+			((c:floatish type)
+				(list '|!=| c:typebool
+					(cdr (c:convdouble (cons nil expr) "bad test"))
+					(list 'fconst c:typedouble "0")))
 			(t (c:error "illegal test expression")))))))
 
 (def c:rchar (lambda (expr)

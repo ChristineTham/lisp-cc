@@ -51,6 +51,7 @@
 
 (setq a:port nil)			; nil means standard output
 (setq a:strings nil)			; (label . text) for string literals
+(setq a:floats nil)			; (label . text) for float constants
 (setq a:labno 0)
 (setq a:frametab nil)			; name -> (kind type offset)
 (setq a:framesize 0)
@@ -148,6 +149,14 @@
 
 (def a:push (lambda nil (a:out "	str	x0, [sp, #-16]!")))
 (def a:pop  (lambda (r) (a:out "	ldr	" r ", [sp], #16")))
+
+; FLOATING POINT.  All floating values live in d0, the second
+; accumulator; the same 16-byte push-down stack carries spills.  The
+; semantic layer guarantees every floating operand reaches here as a
+; double -- floats exist only in storage.
+(def a:dblp (lambda (ty) (eq ty c:typedouble)))
+(def a:pushd (lambda nil (a:out "	str	d0, [sp, #-16]!")))
+(def a:popd  (lambda (r) (a:out "	ldr	" r ", [sp], #16")))
 
 ;-----------------------------------------------------------------------
 ; Types
@@ -270,6 +279,7 @@
 (def a:load (lambda (ty)
 	(cond
 		((a:charp ty) (a:out "	ldrsb	x0, [x0]"))
+		((a:dblp ty) (a:out "	ldr	d0, [x0]"))
 		(t (a:out "	ldr	x0, [x0]")))))
 
 (def a:store (lambda (ty reg)
@@ -296,6 +306,28 @@
 				(a:addr e)
 				(a:load ty))
 			((eq op 'u&) (a:addr (caddr e)))
+			; ---- floating point (EXTENSION) ----
+			; a constant is a labelled .double in the pool, by spelling
+			((eq op 'fconst) (a:fconst (caddr e)))
+			; int value -> double value
+			((eq op 'itod)
+				(a:val (caddr e))
+				(a:out "	scvtf	d0, x0"))
+			; double value -> int value, truncating toward zero
+			((eq op 'dtoi)
+				(a:val (caddr e))
+				(a:out "	fcvtzs	x0, d0"))
+			; read a float object, widening to double
+			((eq op 'rfloat)
+				(a:addr (caddr e))
+				(a:out "	ldr	s0, [x0]")
+				(a:out "	fcvt	d0, s0"))
+			; squeeze a double through float precision, back as double
+			((eq op 'fnarrow)
+				(a:val (caddr e))
+				(a:out "	fcvt	s0, d0")
+				(a:out "	fcvt	d0, s0"))
+			((eq op 'dblassop) (a:dblassop e))
 			; char in an int context.  When the operand is an object,
 			; fetch its byte; when it is already a value -- a call result
 			; squeezed through a (char) cast, say -- the byte is the low
@@ -311,12 +343,19 @@
 			((eq op 'sxtchar) (a:val (caddr e)))
 			((eq op '|=|) (a:assign e))
 			((eq op 'lchar) (a:assign e))
+			((eq op 'lfloat) (a:assign e))
 			((memq op '(ptrassop charassop)) (a:assop e))
+			((and (a:dblp ty)
+			      (memq op '(|+| |-| |*| |/|)))
+				(a:farith op (caddr e) (cadddr e)))
 			((memq op '(|+| |-| |*| |/| |%| |&| |\|| |^| |<<| |>>|))
 				(a:arith op (caddr e) (cadddr e)))
 			((eq op 'ptradd) (a:ptradd ty (caddr e) (cadddr e) "	add	x0, x1, x0"))
 			((eq op 'ptrsub) (a:ptradd ty (caddr e) (cadddr e) "	sub	x0, x1, x0"))
 			((eq op 'ptrdiff) (a:ptrdiff ty (caddr e) (cadddr e)))
+			((and (eq op 'u-) (a:dblp ty))
+				(a:val (caddr e))
+				(a:out "	fneg	d0, d0"))
 			((eq op 'u-) (a:val (caddr e)) (a:out "	neg	x0, x0"))
 			((eq op '|~|) (a:val (caddr e)) (a:out "	mvn	x0, x0"))
 			((memq op '(|==| |!=| |<| |>| |<=| |>=| |&&| |\|\|| |!|))
@@ -326,6 +365,24 @@
 			((memq op '(|++| |--| |post++| |post--|)) (a:incdec e))
 			((eq op '|,|) (a:val (caddr e)) (a:val (cadddr e)))
 			(t (c:error "asm: cannot generate" op)))))))
+
+;-----------------------------------------------------------------------
+; Float constants
+;-----------------------------------------------------------------------
+; Each distinct spelling gets a labelled .double in a literal pool; the
+; ASSEMBLER parses the text.  The compiler never computes with floats.
+
+(def a:fconst (lambda (txt)
+	(prog (l e)
+		(setq e (assoc txt a:floats))
+		(cond
+			(e (setq l (cdr e)))
+			(t
+				(setq l (a:newlab))
+				(setq a:floats (nconc a:floats (ncons (cons txt l))))))
+		(a:pageaddr l)
+		(a:out "	ldr	d0, [x0]")
+		(return nil))))
 
 ;-----------------------------------------------------------------------
 ; The conditional operator
@@ -414,6 +471,19 @@
 				(a:out "	sdiv	x0, x0, x2")))
 		(return nil))))
 
+; d1 holds the left operand, d0 the right.
+(def a:farith (lambda (op l r)
+	(prog nil
+		(a:val l)
+		(a:pushd)
+		(a:val r)
+		(a:popd "d1")
+		(return (cond
+			((eq op '|+|) (a:out "	fadd	d0, d1, d0"))
+			((eq op '|-|) (a:out "	fsub	d0, d1, d0"))
+			((eq op '|*|) (a:out "	fmul	d0, d1, d0"))
+			((eq op '|/|) (a:out "	fdiv	d0, d1, d0")))))))
+
 ;-----------------------------------------------------------------------
 ; Assignment
 ;-----------------------------------------------------------------------
@@ -423,6 +493,22 @@
 (def a:assign (lambda (e)
 	(prog (lv rv ty)
 		(setq ty (cadr e) lv (caddr e) rv (cadddr e))
+		; floating stores: value rides in d0.  lfloat narrows to a
+		; 4-byte float slot on the way in; the value of the assignment
+		; stays the full double, per K&R.
+		(cond
+			((or (a:dblp ty) (eq (car e) 'lfloat))
+				(a:val rv)
+				(a:pushd)
+				(a:addr lv)
+				(a:popd "d1")
+				(cond
+					((eq (car e) 'lfloat)
+						(a:out "	fcvt	s2, d1")
+						(a:out "	str	s2, [x0]"))
+					(t (a:out "	str	d1, [x0]")))
+				(a:out "	fmov	d0, d1")
+				(return nil)))
 		(a:val rv)
 		(a:push)
 		(a:addr lv)
@@ -465,6 +551,34 @@
 			(t (a:out "	str	x0, [x3]")))
 		(return nil))))
 
+; (dblassop T op lval rval): d += x and friends.  T is double for a
+; double slot, float for a narrowing one.
+(def a:dblassop (lambda (e)
+	(prog (ty op lv rv fl)
+		(setq ty (cadr e) op (caddr e) lv (cadddr e) rv (car (cddddr e)))
+		(setq fl (eq ty c:typefloat))
+		(a:val rv)
+		(a:pushd)
+		(a:addr lv)
+		(a:out "	mov	x3, x0")
+		(cond
+			(fl
+				(a:out "	ldr	s1, [x3]")
+				(a:out "	fcvt	d1, s1"))
+			(t (a:out "	ldr	d1, [x3]")))
+		(a:popd "d0")
+		(cond
+			((eq op '|+=|) (a:out "	fadd	d0, d1, d0"))
+			((eq op '|-=|) (a:out "	fsub	d0, d1, d0"))
+			((eq op '|*=|) (a:out "	fmul	d0, d1, d0"))
+			((eq op '|/=|) (a:out "	fdiv	d0, d1, d0")))
+		(cond
+			(fl
+				(a:out "	fcvt	s2, d0")
+				(a:out "	str	s2, [x3]"))
+			(t (a:out "	str	d0, [x3]")))
+		(return nil))))
+
 ; x1 op= x0, result in x0
 (def a:assopins (lambda (op)
 	(cond
@@ -484,8 +598,33 @@
 ;-----------------------------------------------------------------------
 
 (def a:incdec (lambda (e)
-	(prog (op ty lv sz pre up)
+	(prog (op ty lv sz pre up fl)
 		(setq op (car e) ty (cadr e) lv (caddr e))
+		; floating ++/--: add or subtract 1.0 in double, narrowing back
+		; into a float slot when that is what the object is
+		(cond
+			((or (a:dblp ty) (eq ty c:typefloat))
+				(setq fl (eq ty c:typefloat))
+				(setq pre (memq op '(|++| |--|)))
+				(setq up (memq op '(|++| |post++|)))
+				(a:addr lv)
+				(a:out "	mov	x3, x0")
+				(cond
+					(fl
+						(a:out "	ldr	s1, [x3]")
+						(a:out "	fcvt	d1, s1"))
+					(t (a:out "	ldr	d1, [x3]")))
+				(a:out "	fmov	d2, #1.0")
+				(cond
+					(up (a:out "	fadd	d0, d1, d2"))
+					(t (a:out "	fsub	d0, d1, d2")))
+				(cond
+					(fl
+						(a:out "	fcvt	s2, d0")
+						(a:out "	str	s2, [x3]"))
+					(t (a:out "	str	d0, [x3]")))
+				(or pre (a:out "	fmov	d0, d1"))
+				(return nil)))
 		(setq sz (a:elemsize ty))
 		(setq pre (memq op '(|++| |--|)))
 		(setq up (memq op '(|++| |post++|)))
@@ -529,11 +668,19 @@
 		(setq op (car e))
 		(return (cond
 			((memq op '(|==| |!=| |<| |>| |<=| |>=|))
-				(a:val (caddr e))
-				(a:push)
-				(a:val (cadddr e))
-				(a:pop "x1")
-				(a:out "	cmp	x1, x0")
+				(cond
+					((a:dblp (cadr (caddr e)))
+						(a:val (caddr e))
+						(a:pushd)
+						(a:val (cadddr e))
+						(a:popd "d1")
+						(a:out "	fcmp	d1, d0"))
+					(t
+						(a:val (caddr e))
+						(a:push)
+						(a:val (cadddr e))
+						(a:pop "x1")
+						(a:out "	cmp	x1, x0")))
 				(a:out "	b." (cond (want (a:cc op)) (t (a:ccinv op)))
 					"	" lab))
 			((eq op '|!|) (a:jmpif (caddr e) lab (not want)))
@@ -567,11 +714,19 @@
 		(setq op (car e))
 		(return (cond
 			((memq op '(|==| |!=| |<| |>| |<=| |>=|))
-				(a:val (caddr e))
-				(a:push)
-				(a:val (cadddr e))
-				(a:pop "x1")
-				(a:out "	cmp	x1, x0")
+				(cond
+					((a:dblp (cadr (caddr e)))
+						(a:val (caddr e))
+						(a:pushd)
+						(a:val (cadddr e))
+						(a:popd "d1")
+						(a:out "	fcmp	d1, d0"))
+					(t
+						(a:val (caddr e))
+						(a:push)
+						(a:val (cadddr e))
+						(a:pop "x1")
+						(a:out "	cmp	x1, x0")))
 				(a:out "	cset	x0, " (a:cc op)))
 			(t
 				(setq lt (a:newlab) le (a:newlab))
@@ -616,7 +771,7 @@
 ; cannot clobber another.
 
 (def a:call (lambda (e)
-	(prog (fn args n i direct)
+	(prog (fn args n i direct regs ir fr)
 		(setq fn (caddr e) args (cdddr e) n (length args))
 		(cond
 			((greaterp n 8)
@@ -631,14 +786,31 @@
 		; deepest on the stack, so that evaluating the arguments cannot
 		; disturb it.
 		(or direct (prog nil (a:val fn) (a:push) (return nil)))
+		; AAPCS64 classes integer and floating arguments separately:
+		; x0..x7 for the one, d0..d7 for the other.  Each argument is
+		; pushed with its own width, then popped in reverse into the
+		; register its class and position assign it.
+		(setq regs nil ir 0 fr 0)
 		(do ((l args (cdr l)))
 			((null l))
-			(a:val (car l))
-			(a:push))
-		(setq i n)
-		(do () ((lessp i 1))
-			(a:pop (concat 'x (sub1 i)))
-			(setq i (sub1 i)))
+			(cond
+				((a:dblp (cadr (car l)))
+					(setq regs (cons (cons 'd (concat 'd fr)) regs))
+					(setq fr (add1 fr))
+					(a:val (car l))
+					(a:pushd))
+				(t
+					(setq regs (cons (cons 'x (concat 'x ir)) regs))
+					(setq ir (add1 ir))
+					(a:val (car l))
+					(a:push))))
+		(and (or (greaterp ir 8) (greaterp fr 8))
+			(c:error "asm: more than eight arguments of one class"))
+		(do ((l regs (cdr l)))
+			((null l))
+			(cond
+				((eq (caar l) 'd) (a:popd (cdar l)))
+				(t (a:pop (cdar l)))))
 		(cond
 			(direct
 				(a:out "	bl	" (a:name (caddr fn)))
@@ -843,7 +1015,7 @@
 ;-----------------------------------------------------------------------
 
 (def a:function (lambda (d)
-	(prog (n args frame sem s i)
+	(prog (n args frame sem s i fi)
 		; (function-definition name ftype args body sem frame)
 		(setq n (cadr d) args (cadddr d) sem (nth 5 d) frame (nth 6 d))
 		(setq a:retlab (a:newlab) a:brklab nil a:contlab nil)
@@ -863,20 +1035,28 @@
 		; undefined.  Everything else in this world is 64-bit.
 		(and (eq n 'main) args
 			(a:out "	sxtw	x0, w0"))
-		; spill the incoming argument registers into their slots
+		; spill the incoming argument registers into their slots.
+		; Integer and floating parameters are counted separately, as
+		; AAPCS64 assigns them: ints walk x0..x7, doubles walk d0..d7.
 		(setq i 0)
+		(setq fi 0)
 		(do ((l args (cdr l)))
 			((null l))
 			(setq s (a:slot (car l)))
 			(cond
 				((null s) (c:error "asm: no slot for parameter" (car l)))
 				(t
-					(a:out "	sub	x9, x29, #" (cadddr s))
+					(a:addsub "sub" "x9" "x29" (cadddr s))
 					(cond
+						((a:dblp (caddr s))
+							(a:out "	str	d" fi ", [x9]")
+							(setq fi (add1 fi)))
 						((a:charp (caddr s))
-							(a:out "	strb	w" i ", [x9]"))
-						(t (a:out "	str	x" i ", [x9]")))))
-			(setq i (add1 i)))
+							(a:out "	strb	w" i ", [x9]")
+							(setq i (add1 i)))
+						(t
+							(a:out "	str	x" i ", [x9]")
+							(setq i (add1 i)))))))
 		(a:stat sem)
 		(a:label a:retlab)
 		(a:out "	mov	sp, x29")
@@ -891,7 +1071,7 @@
 (def a:gen (lambda (defs file)
 	(prog (a:port)
 		(setq a:port (cond ((null file) nil) (t (fileopen file "w"))))
-		(setq a:strings nil a:labno 0 a:caselabs nil)
+		(setq a:strings nil a:floats nil a:labno 0 a:caselabs nil)
 		(a:out (cond
 			((eq a:target 'macos)
 				"	.section	__TEXT,__text,regular,pure_instructions")
@@ -910,6 +1090,16 @@
 				((cadddr g) (a:datadef g))
 				((eq (cadr g) 'static) (a:lcomm (car g) (c:sizeof (caddr g))))
 				(t (a:comm (car g) (c:sizeof (caddr g))))))
+		(cond
+			(a:floats
+				(a:out (cond
+					((eq a:target 'macos) "	.section	__TEXT,__const")
+					(t "	.section	.rodata")))
+				(a:out "	.p2align	3")
+				(do ((l a:floats (cdr l)))
+					((null l))
+					(a:label (cdar l))
+					(a:out "	.double	" (caar l)))))
 		(cond
 			(a:strings
 				(a:out (cond
@@ -968,16 +1158,37 @@
 					(a:initval (cdr ty) (car x))
 					(setq done (add1 done)))
 				(a:zero (diff (c:sizeof ty) (times done esz))))
-			; a braced list initialising a struct: members in order
+			; a braced list initialising a struct or union: members in
+			; declaration order, each at its true type and offset, with
+			; explicit padding between and a zeroed tail.  For a union,
+			; K&R initialises the first member only.
 			((eq (car v) 'init-list)
-				(do ((x (cadr v) (cdr x)))
-					((null x))
-					(a:initval c:typeint (car x)))
-				nil)
+				(prog (ms pos m)
+					(setq ms (get (cadr ty) 'c:members) pos 0)
+					(cond
+						((null ms)
+							(c:error "asm: no member list for" (cadr ty))
+							(return nil)))
+					(and (eq (car ty) 'union)
+						(setq ms (ncons (car ms))))
+					(do ((x (cadr v) (cdr x)))
+						((or (null x) (null ms)))
+						(setq m (car ms) ms (cdr ms))
+						(a:zero (diff (caddr m) pos))
+						(a:initval (cadr m) (car x))
+						(setq pos (sum (caddr m) (c:sizeof (cadr m)))))
+					(a:zero (diff (c:sizeof ty) pos))
+					(return nil)))
 			; scalars
+			((eq (car v) 'init-fconst)
+				(cond
+					((eq (car ty) 'float) (a:out "	.float	" (cadr v)))
+					(t (a:out "	.double	" (cadr v)))))
 			((eq (car v) 'init-int)
 				(cond
 					((a:charp ty) (a:out "	.byte	" (cadr v)))
+					((eq (car ty) 'float) (a:out "	.float	" (cadr v)))
+					((eq (car ty) 'double) (a:out "	.double	" (cadr v)))
 					(t (a:out "	.quad	" (cadr v)))))
 			((eq (car v) 'init-str) (a:out "	.quad	" (a:strdata (cadr v))))
 			((eq (car v) 'init-sym) (a:out "	.quad	" (a:name (cadr v))))
