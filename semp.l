@@ -51,7 +51,12 @@
 	(prog (itype ihead ilist)
 		(setq ilist (cond
 			((setq itype (get i 'c:local))
-				(list t 'local (cadr itype) i))
+				(cond
+					; EXTENSION: a block-scope static is addressed by
+					; its hidden file-scope name
+					((eq (car itype) 'staticlocal)
+						(list t 'global (cadr itype) (caddr itype)))
+					(t (list t 'local (cadr itype) i))))
 			((setq itype (get i 'c:arg))
 				(list t 'arg (cadr itype) i))
 			((setq itype (get i 'c:global))

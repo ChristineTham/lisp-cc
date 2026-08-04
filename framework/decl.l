@@ -75,6 +75,10 @@
 		; prepends them as expression statements.
 		(c:get c)
 		(cond
+			((and (eq c '|=|) (eq c:where 'at-local) (eq s 'static))
+				(c:error "an initialised static local is not supported")
+				(c:binexpr 1)
+				(c:get c))
 			((and (eq c '|=|) (eq c:where 'at-local))
 				(setq c:linits
 					(nconc c:linits
@@ -186,6 +190,21 @@
 						(nconc c:globals
 							(ncons (list n s c:curtype c:initval)))))
 				t)
+			; EXTENSION: a block-scope static is a file-scope object with
+			; a hidden name -- storage under fn.name, reached through
+			; this scope's c:local entry.  v7's _filbuf smallbuf and the
+			; interpreter's cell pool both live on this.  The entry goes
+			; on c:locals too, so c:popscope forgets it with the rest.
+			((and (eq c:where 'at-local) (eq s 'static))
+				(prog (g)
+					(setq g (concat c:curfn '|.| n))
+					(c:defn n 'c:local
+						(list 'staticlocal c:curtype g))
+					(setq c:globals
+						(nconc c:globals
+							(ncons (list g 'static c:curtype nil))))
+					(setq c:locals (cons n c:locals))
+					(return t)))
 			; EXTENSION: extern declarations and function declarations at
 			; block scope refer to file-scope objects -- they get no frame
 			; slot, and vanish silently if the name is already known.

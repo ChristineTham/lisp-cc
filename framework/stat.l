@@ -305,9 +305,15 @@
 
 ; ((name arg <type>) ... (name local <type>) ...)
 (def c:frameof (lambda (args locals)
-	(nconc
-		(mapcar '(lambda (a) (list a 'arg (cadr (get a 'c:arg)))) args)
-		(mapcar '(lambda (v) (list v 'local (cadr (get v 'c:local)))) locals))))
+	(prog (f d)
+		(setq f (mapcar '(lambda (a) (list a 'arg (cadr (get a 'c:arg)))) args))
+		(do ((l locals (cdr l)))
+			((null l))
+			(setq d (get (car l) 'c:local))
+			; a block-scope static lives in .bss, not the frame
+			(or (eq (car d) 'staticlocal)
+				(setq f (nconc f (ncons (list (car l) 'local (cadr d)))))))
+		(return f))))
 
 (def c:popscope (lambda (args locals)
 	(do ((l args (cdr l))) ((null l)) (remprop (car l) 'c:arg))
