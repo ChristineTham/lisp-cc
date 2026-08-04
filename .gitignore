@@ -2,6 +2,7 @@
 interp/src/*.o
 interp/src/pc-lisp
 interp/src/pc-lisp.exe
+brucelisp/bl
 interp/pc-lisp.ps
 interp/pc-lisp.toc
 
@@ -11,3 +12,4 @@ test/.last-run
 # The original VAX target (cannot be built off a VAX, but just in case)
 echo.o
 myecho
+test/.last-run-bl

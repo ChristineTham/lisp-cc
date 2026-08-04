@@ -10,16 +10,27 @@
 # dialect vendored under interp/. See PORTING.md.
 
 LISP     = interp/src/pc-lisp
+BL       = brucelisp/bl
 TESTOUT  = test/.last-run
+BLOUT    = test/.last-run-bl
 
-.PHONY: all interp test repl clean
+# K&R function definitions were removed outright in C23 and are deprecated
+# before that, so brucelisp needs an old dialect selected explicitly.
+# -Wno-return-type: a K&R function with no value returns implicit int,
+# which every caller here ignores.
+BLCFLAGS = -std=gnu89 -O2 -Wno-deprecated-non-prototype -Wno-return-type
 
-all: interp
+.PHONY: all interp test test-bl repl repl-bl clean
+
+all: interp $(BL)
 
 interp: $(LISP)
 
 $(LISP):
 	$(MAKE) -C interp/src
+
+$(BL): brucelisp/bl.c
+	$(CC) $(BLCFLAGS) -o $@ brucelisp/bl.c
 
 # PC-LISP always exits 0, so success is determined from the summary line
 # the suite prints rather than from the exit status.
@@ -33,13 +44,27 @@ test: $(LISP)
 		echo "*** TESTS FAILED ***"; exit 1; \
 	fi
 
+# The same suite on the other interpreter. BruceLisp has no REPL banner
+# and no prompt, so its output needs no filtering.
+test-bl: $(BL)
+	@printf '(load "test/run-tests.l")\n' | $(BL) 2>&1 > $(BLOUT); \
+	cat $(BLOUT); \
+	if grep -q 'FAILURES: 0' $(BLOUT); then \
+		echo "PASS (brucelisp)"; \
+	else \
+		echo "*** TESTS FAILED (brucelisp) ***"; exit 1; \
+	fi
+
 repl: $(LISP)
 	@$(LISP) lib/boot.l
+
+repl-bl: $(BL)
+	@$(BL) lib/boot.l
 
 # PC-LISP's own "clean" keeps the binary; "realclean" removes it too.
 clean:
 	-$(MAKE) -C interp/src realclean
-	rm -f $(TESTOUT) echo.o myecho
+	rm -f $(TESTOUT) $(BLOUT) $(BL) echo.o myecho
 
 # ---------------------------------------------------------------------
 # Historical target, retained from the original 1987 Makefile, which read:
