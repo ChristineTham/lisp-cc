@@ -158,10 +158,11 @@
 		(and (eq (car c:rettype) 'void)
 			(c:error "return with a value from a void function"))
 		(setq s (c:exprsem e) ty (caddr s))
+		; c:bool counts as an integer here: return a == b; is ordinary C.
 		(or
 			(eq ty c:rettype)
-			(and (memq ty (list c:typeint c:typechar))
-			     (memq c:rettype (list c:typeint c:typechar)))
+			(and (memq ty (list c:typeint c:typechar c:typebool))
+			     (memq c:rettype (list c:typeint c:typechar c:typebool)))
 			(c:error "return type does not match the declaration of" c:curfn))
 		(return (cdr s)))))
 

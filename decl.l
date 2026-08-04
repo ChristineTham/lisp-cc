@@ -365,8 +365,10 @@
 		(return (cond
 			((eq ca 'void) 0)
 			((eq ca 'char) 1)
+			; arm64: int is the machine word, 8 bytes.  Was 4 on the
+			; VAX this was written for.
 			((memq ca '(ftn-ret int ptr-to enum))
-				(setq c:alignval 4))
+				(setq c:alignval 8))
 			((setq x (get ca 'c:arraydim))
 				(product x (c:sizeof (cdr typ))))
 			((or (eq ca 'struct) (eq ca 'union))

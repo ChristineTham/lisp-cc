@@ -1,57 +1,53 @@
-; asm.l -- VAX code generator
+; asm.l -- arm64 code generator for Tiny C
 ;
-; NOT RECONSTRUCTED. Unlike c.l, expr.l, stat.l and sem2.l, there is
-; almost nothing in the surviving sources to reconstruct this from, and
-; writing one would be new design rather than recovery. This file supplies
-; only the three primitives that ARE evidenced, so that (load 'asm)
-; succeeds and the front end runs.
+; The 1987 original targeted a VAX and is gone; only three stub names
+; survived (fst.l:178, under "simulate asm primitives"). Those names and
+; their meaning are kept -- a:globl, a:comm, a:lcomm -- but everything
+; else here is new work for a new target, not a reconstruction. See
+; framework/README.md.
 ;
-; THE EVIDENCE, in full:
+; Output is Apple/Mach-O arm64 assembly, assembled and linked by clang:
 ;
-;   1. fst.l:178-184 stubs exactly three entry points, under the comment
-;      "simulate asm primitives":
+;	(a:gen defs "out.s")
+;	cc out.s -o prog
 ;
-;		(def a:globl (lambda (v)))
-;		(def a:comm (lambda (v s)))
-;		(def a:lcomm (lambda (v s)))
+; STRATEGY. A single accumulator, x0, with a push-down stack for the left
+; operand of a binary operator. Nothing is kept in registers across a
+; statement. That is slow and it is also the easiest thing to get right,
+; which matters more here: the compiler has no optimiser to hide behind
+; and every value has exactly one home.
 ;
-;      Those are the three storage-declaration directives of Unix as(1):
-;      .globl for an exported symbol, .comm for a common (tentative)
-;      definition with a size, .lcomm for a file-local one. The student
-;      stubbed them to run the semantic parser without generating code,
-;      which tells us the naming convention -- an a: prefix for the code
-;      generator, as c: is for the compiler -- and that these three were
-;      called from the declaration phase, since that is the only phase
-;      fst.l exercises.
+; INPUT. The semantic forms that sem2.l and semp.l produce. An identifier
+; form -- (local T n), (arg T n), (global T n) -- and (-> T base off)
+; designate an OBJECT, not a value; whether that means its address or its
+; contents depends on context, which is why there are two generators:
 ;
-;   2. echo.s in the repository root is hand-written VAX-11 assembly, so
-;      the target was a VAX under 4.xBSD: movl / calls / sobgtr, the ap
-;      argument pointer, a .word register save mask at each entry point,
-;      and a leading underscore on external names.
+;	a:addr	leaves the object's address in x0
+;	a:val	leaves the object's contents in x0
 ;
-;   3. semp.l names the operations the generator had to emit: ptradd,
-;      ptrdiff, ptrassop, charassop, lchar, rchar, sxtchar, u&, u*, u-,
-;      and the c:bool pseudo-type for conditions.
+; FRAME. x29 is the frame pointer. Parameters and locals are laid out by
+; a:frame at negative offsets from it, and the incoming argument
+; registers are spilled to their slots on entry.
 ;
-; WHAT IS NOT RECOVERABLE: register allocation, the stack frame layout,
-; how c:localoff maps to negative fp offsets, label generation, the switch
-; jump table format, and -- most importantly -- the shape of the statement
-; semantic forms that this file consumed. sem2.l's output shape is itself
-; a reconstruction (see the caveat at the end of framework/sem2.l), so
-; there is no fixed point to work back from. Any code generator written
-; now would be defining that interface, not recovering it.
+;	stp x29, x30, [sp, #-16]!
+;	mov x29, sp
+;	sub sp, sp, #framesize
+;
+; The push-down stack uses 16-byte units so that sp stays 16-aligned at
+; every call, as the ABI requires.
 
 ;-----------------------------------------------------------------------
-; Storage declaration directives
+; Output
 ;-----------------------------------------------------------------------
-; Reinstated from fst.l:178, but emitting rather than discarding. The
-; output is VAX/BSD as(1) syntax, matching echo.s.
-;
-; (a:globl v)      .globl _v
-; (a:comm v s)     .comm  _v,s        -- external tentative definition
-; (a:lcomm v s)    .lcomm _v,s        -- file-local definition
 
 (setq a:port nil)			; nil means standard output
+(setq a:strings nil)			; (label . text) for string literals
+(setq a:labno 0)
+(setq a:frametab nil)			; name -> (kind type offset)
+(setq a:framesize 0)
+(setq a:retlab nil)
+(setq a:brklab nil)
+(setq a:contlab nil)
 
 (def a:out (lexpr (n)
 	(prog (i)
@@ -67,25 +63,778 @@
 			(t (terpr)))
 		(return nil))))
 
-(def a:name (lambda (v)
-	(concat '_ v)))
+(def a:name (lambda (v) (concat '_ v)))
 
-(def a:globl (lambda (v)
-	(a:out "	.globl	" (a:name v))))
+(def a:newlab (lambda nil
+	(setq a:labno (add1 a:labno))
+	(concat 'L a:labno)))
 
-(def a:comm (lambda (v s)
-	(a:out "	.comm	" (a:name v) "," s)))
-
-(def a:lcomm (lambda (v s)
-	(a:out "	.lcomm	" (a:name v) "," s)))
+(def a:label (lambda (l) (a:out l ":")))
 
 ;-----------------------------------------------------------------------
-; Everything else
+; Storage declaration directives
 ;-----------------------------------------------------------------------
-; A real generator would continue from here with a:text, a:data, a:label,
-; a:entry (the .word save mask), expression evaluation into registers, and
-; the statement forms. None of it is reconstructible; see above.
+; The three names kept from fst.l:178, now emitting rather than
+; discarding. .comm takes an alignment as a power of two.
 
-(def a:gen (lambda (sem)
-	(c:error "asm.l: code generation is not implemented -- see framework/asm.l")
-	nil))
+(def a:globl (lambda (v) (a:out "	.globl	" (a:name v))))
+(def a:comm  (lambda (v s) (a:out "	.comm	" (a:name v) "," s "," (a:log2 s))))
+(def a:lcomm (lambda (v s) (a:out "	.lcomm	" (a:name v) "," s "," (a:log2 s))))
+
+(def a:log2 (lambda (n)
+	(cond
+		((greaterp n 7) 3)
+		((greaterp n 3) 2)
+		((greaterp n 1) 1)
+		(t 0))))
+
+;-----------------------------------------------------------------------
+; Immediates
+;-----------------------------------------------------------------------
+; mov only takes 16 bits, so anything wider is built with movk. Negative
+; values are handled by masking the two's complement representation --
+; the chunks come out right whatever the sign.
+
+(def a:imm (lambda (r n)
+	(prog (c0 c1 c2 c3)
+		(setq
+			c0 (boole 1 n 65535)
+			c1 (boole 1 (lsh n -16) 65535)
+			c2 (boole 1 (lsh n -32) 65535)
+			c3 (boole 1 (lsh n -48) 65535))
+		(a:out "	movz	" r ", #" c0)
+		(and (greaterp c1 0) (a:out "	movk	" r ", #" c1 ", lsl #16"))
+		(and (greaterp c2 0) (a:out "	movk	" r ", #" c2 ", lsl #32"))
+		(and (greaterp c3 0) (a:out "	movk	" r ", #" c3 ", lsl #48"))
+		(return nil))))
+
+(def a:push (lambda nil (a:out "	str	x0, [sp, #-16]!")))
+(def a:pop  (lambda (r) (a:out "	ldr	" r ", [sp], #16")))
+
+;-----------------------------------------------------------------------
+; Types
+;-----------------------------------------------------------------------
+
+(def a:size (lambda (ty) (c:sizeof ty)))
+
+(def a:align (lambda (ty)
+	(prog (c:alignval)
+		(c:sizeof ty)
+		(return c:alignval))))
+
+(def a:charp (lambda (ty) (eq (car ty) 'char)))
+
+; the size of what a pointer points at, for scaling pointer arithmetic
+(def a:elemsize (lambda (ty)
+	(cond
+		((eq (car ty) 'ptr-to) (c:sizeof (cdr ty)))
+		(t 1))))
+
+;-----------------------------------------------------------------------
+; Frame layout
+;-----------------------------------------------------------------------
+; frame is ((name kind type) ...) in declaration order, from stat.l.
+; Each entry gets a slot; the object lives at [x29, #-offset].
+
+(def a:frame (lambda (frame)
+	(prog (off e sz al)
+		(setq off 0 a:frametab nil)
+		(do ((l frame (cdr l)))
+			((null l))
+			(setq e (car l))
+			(setq sz (c:sizeof (caddr e)))
+			(setq al (a:align (caddr e)))
+			(setq off (c:align off sz al))
+			(setq a:frametab
+				(cons (list (car e) (cadr e) (caddr e) off) a:frametab)))
+		(setq a:framesize (c:align off 0 16))
+		(return a:framesize))))
+
+(def a:slot (lambda (n)
+	(prog (l)
+		(do ((x a:frametab (cdr x)))
+			((null x))
+			(and (eq (caar x) n) (return (setq l (car x)))))
+		(return l))))
+
+;-----------------------------------------------------------------------
+; Addresses
+;-----------------------------------------------------------------------
+; a:addr leaves the address of an object in x0.
+
+(def a:addr (lambda (e)
+	(prog (op s)
+		(setq op (car e))
+		(return (cond
+			((memq op '(local arg))
+				(setq s (a:slot (caddr e)))
+				(cond
+					((null s) (c:error "asm: no frame slot for" (caddr e)))
+					(t (a:out "	sub	x0, x29, #" (cadddr s)))))
+			((eq op 'global)
+				(a:out "	adrp	x0, " (a:name (caddr e)) "@PAGE")
+				(a:out "	add	x0, x0, " (a:name (caddr e)) "@PAGEOFF"))
+			; (-> type base offset): the object at base + offset
+			((eq op '|->|)
+				(a:val (caddr e))
+				(cond
+					((and (fixp (cadddr e)) (zerop (cadddr e))) nil)
+					((fixp (cadddr e))
+						(a:out "	add	x0, x0, #" (cadddr e)))
+					(t
+						(a:push)
+						(a:val (cadddr e))
+						(a:pop "x1")
+						(a:out "	add	x0, x1, x0"))))
+			; the operand of rchar is itself an object
+			((eq op 'rchar) (a:addr (caddr e)))
+			((eq op 'u&) (a:addr (caddr e)))
+			(t (c:error "asm: not an lvalue" op)))))))
+
+;-----------------------------------------------------------------------
+; Values
+;-----------------------------------------------------------------------
+
+(def a:load (lambda (ty)
+	(cond
+		((a:charp ty) (a:out "	ldrsb	x0, [x0]"))
+		(t (a:out "	ldr	x0, [x0]")))))
+
+(def a:store (lambda (ty reg)
+	(cond
+		((a:charp ty) (a:out "	strb	" reg ", [x0]"))
+		(t (a:out "	str	" reg ", [x0]")))))
+
+(def a:val (lambda (e)
+	(prog (op ty)
+		(setq op (car e) ty (cadr e))
+		(return (cond
+			((eq op 'integer) (a:imm "x0" (caddr e)))
+			((eq op 'string) (a:strlit (caddr e)))
+			((memq op '(local arg global))
+				(a:addr e)
+				(a:load ty))
+			((eq op '|->|)
+				(a:addr e)
+				(a:load ty))
+			((eq op 'u&) (a:addr (caddr e)))
+			; char in an int context
+			((eq op 'rchar) (a:addr (caddr e)) (a:out "	ldrsb	x0, [x0]"))
+			((eq op 'sxtchar) (a:val (caddr e)))
+			((eq op '|=|) (a:assign e))
+			((eq op 'lchar) (a:assign e))
+			((memq op '(ptrassop charassop)) (a:assop e))
+			((memq op '(|+| |-| |*| |/| |%| |&| |\|| |^| |<<| |>>|))
+				(a:arith op (caddr e) (cadddr e)))
+			((eq op 'ptradd) (a:ptradd ty (caddr e) (cadddr e) "	add	x0, x1, x0"))
+			((eq op 'ptrsub) (a:ptradd ty (caddr e) (cadddr e) "	sub	x0, x1, x0"))
+			((eq op 'ptrdiff) (a:ptrdiff ty (caddr e) (cadddr e)))
+			((eq op 'u-) (a:val (caddr e)) (a:out "	neg	x0, x0"))
+			((eq op '|~|) (a:val (caddr e)) (a:out "	mvn	x0, x0"))
+			((memq op '(|==| |!=| |<| |>| |<=| |>=| |&&| |\|\|| |!|))
+				(a:boolval e))
+			((eq op 'call) (a:call e))
+			((memq op '(|++| |--| |post++| |post--|)) (a:incdec e))
+			((eq op '|,|) (a:val (caddr e)) (a:val (cadddr e)))
+			(t (c:error "asm: cannot generate" op)))))))
+
+;-----------------------------------------------------------------------
+; String literals
+;-----------------------------------------------------------------------
+
+(def a:strlit (lambda (s)
+	(prog (l)
+		(setq l (a:newlab))
+		(setq a:strings (nconc a:strings (ncons (cons l s))))
+		(a:out "	adrp	x0, " l "@PAGE")
+		(a:out "	add	x0, x0, " l "@PAGEOFF")
+		(return nil))))
+
+;-----------------------------------------------------------------------
+; Arithmetic
+;-----------------------------------------------------------------------
+; x1 holds the left operand, x0 the right.
+
+(def a:arith (lambda (op l r)
+	(prog nil
+		(a:val l)
+		(a:push)
+		(a:val r)
+		(a:pop "x1")
+		(return (cond
+			((eq op '|+|) (a:out "	add	x0, x1, x0"))
+			((eq op '|-|) (a:out "	sub	x0, x1, x0"))
+			((eq op '|*|) (a:out "	mul	x0, x1, x0"))
+			((eq op '|/|) (a:out "	sdiv	x0, x1, x0"))
+			((eq op '|%|)
+				(a:out "	sdiv	x2, x1, x0")
+				(a:out "	msub	x0, x2, x0, x1"))
+			((eq op '|&|) (a:out "	and	x0, x1, x0"))
+			((eq op '|\||) (a:out "	orr	x0, x1, x0"))
+			((eq op '|^|) (a:out "	eor	x0, x1, x0"))
+			((eq op '|<<|) (a:out "	lsl	x0, x1, x0"))
+			((eq op '|>>|) (a:out "	asr	x0, x1, x0")))))))
+
+; p + n scales n by the size of the element.
+;
+; NOTE: semp.l does NOT scale here -- c:arithsem passes the index through
+; unchanged (semp.l:188) -- so the scaling is done in the code generator.
+; Subscripting does not come through this path: |c:[sem| builds its own
+; explicit multiply, so there is no double scaling.
+(def a:ptradd (lambda (ty l r ins)
+	(prog (sz)
+		(setq sz (a:elemsize ty))
+		(a:val l)
+		(a:push)
+		(a:val r)
+		(cond
+			((greaterp sz 1)
+				(a:imm "x2" sz)
+				(a:out "	mul	x0, x0, x2")))
+		(a:pop "x1")
+		(a:out ins)
+		(return nil))))
+
+(def a:ptrdiff (lambda (ty l r)
+	(prog (sz)
+		(setq sz (a:elemsize ty))
+		(a:val l)
+		(a:push)
+		(a:val r)
+		(a:pop "x1")
+		(a:out "	sub	x0, x1, x0")
+		(cond
+			((greaterp sz 1)
+				(a:imm "x2" sz)
+				(a:out "	sdiv	x0, x0, x2")))
+		(return nil))))
+
+;-----------------------------------------------------------------------
+; Assignment
+;-----------------------------------------------------------------------
+; (= T lval rval) and (lchar T lval rval). The value of an assignment is
+; the value assigned, so x0 still holds it afterwards.
+
+(def a:assign (lambda (e)
+	(prog (lv rv ty)
+		(setq ty (cadr e) lv (caddr e) rv (cadddr e))
+		(a:val rv)
+		(a:push)
+		(a:addr lv)
+		(a:pop "x1")
+		(cond
+			((eq (car e) 'lchar) (a:out "	strb	w1, [x0]"))
+			((a:charp ty) (a:out "	strb	w1, [x0]"))
+			(t (a:out "	str	x1, [x0]")))
+		(a:out "	mov	x0, x1")
+		(return nil))))
+
+; (ptrassop T op lval rval) and (charassop T op lval rval) -- compound
+; assignment. Load, combine, store back.
+(def a:assop (lambda (e)
+	(prog (ty op lv rv sz)
+		(setq ty (cadr e) op (caddr e) lv (cadddr e) rv (car (cddddr e)))
+		(setq sz (cond
+			((eq (car e) 'ptrassop) (a:elemsize ty))
+			(t 1)))
+		(a:val rv)
+		(cond
+			((greaterp sz 1)
+				(a:imm "x2" sz)
+				(a:out "	mul	x0, x0, x2")))
+		(a:push)
+		(a:addr lv)			; x0 = address
+		(a:out "	mov	x3, x0")
+		(cond
+			((eq (car e) 'charassop) (a:out "	ldrsb	x1, [x3]"))
+			(t (a:out "	ldr	x1, [x3]")))
+		(a:pop "x0")			; x0 = rhs
+		(cond
+			; remainder is two instructions, not one
+			((eq op '|%=|)
+				(a:out "	sdiv	x2, x1, x0")
+				(a:out "	msub	x0, x2, x0, x1"))
+			(t (a:out (a:assopins op))))
+		(cond
+			((eq (car e) 'charassop) (a:out "	strb	w0, [x3]"))
+			(t (a:out "	str	x0, [x3]")))
+		(return nil))))
+
+; x1 op= x0, result in x0
+(def a:assopins (lambda (op)
+	(cond
+		((eq op '|+=|) "	add	x0, x1, x0")
+		((eq op '|-=|) "	sub	x0, x1, x0")
+		((eq op '|*=|) "	mul	x0, x1, x0")
+		((eq op '|/=|) "	sdiv	x0, x1, x0")
+		((eq op '|&=|) "	and	x0, x1, x0")
+		((eq op '|\|=|) "	orr	x0, x1, x0")
+		((eq op '|^=|) "	eor	x0, x1, x0")
+		((eq op '|<<=|) "	lsl	x0, x1, x0")
+		((eq op '|>>=|) "	asr	x0, x1, x0")
+		(t (c:error "asm: unknown assop" op) "	mov	x0, x1"))))
+
+;-----------------------------------------------------------------------
+; Increment and decrement
+;-----------------------------------------------------------------------
+
+(def a:incdec (lambda (e)
+	(prog (op ty lv sz pre up)
+		(setq op (car e) ty (cadr e) lv (caddr e))
+		(setq sz (a:elemsize ty))
+		(setq pre (memq op '(|++| |--|)))
+		(setq up (memq op '(|++| |post++|)))
+		(a:addr lv)
+		(a:out "	mov	x3, x0")
+		(cond
+			((a:charp ty) (a:out "	ldrsb	x1, [x3]"))
+			(t (a:out "	ldr	x1, [x3]")))
+		(a:imm "x2" sz)
+		(cond
+			(up (a:out "	add	x0, x1, x2"))
+			(t (a:out "	sub	x0, x1, x2")))
+		(cond
+			((a:charp ty) (a:out "	strb	w0, [x3]"))
+			(t (a:out "	str	x0, [x3]")))
+		; post forms yield the old value
+		(or pre (a:out "	mov	x0, x1"))
+		(return nil))))
+
+;-----------------------------------------------------------------------
+; Conditions
+;-----------------------------------------------------------------------
+; a:jmpif branches to lab when the condition matches want (t or nil).
+; Comparisons and && || ! are handled here so that the flags are used
+; directly instead of being materialised and tested again.
+
+(def a:cc (lambda (op)
+	(cond
+		((eq op '|==|) "eq") ((eq op '|!=|) "ne")
+		((eq op '|<|) "lt")  ((eq op '|>|) "gt")
+		((eq op '|<=|) "le") ((eq op '|>=|) "ge"))))
+
+(def a:ccinv (lambda (op)
+	(cond
+		((eq op '|==|) "ne") ((eq op '|!=|) "eq")
+		((eq op '|<|) "ge")  ((eq op '|>|) "le")
+		((eq op '|<=|) "gt") ((eq op '|>=|) "lt"))))
+
+(def a:jmpif (lambda (e lab want)
+	(prog (op l2)
+		(setq op (car e))
+		(return (cond
+			((memq op '(|==| |!=| |<| |>| |<=| |>=|))
+				(a:val (caddr e))
+				(a:push)
+				(a:val (cadddr e))
+				(a:pop "x1")
+				(a:out "	cmp	x1, x0")
+				(a:out "	b." (cond (want (a:cc op)) (t (a:ccinv op)))
+					"	" lab))
+			((eq op '|!|) (a:jmpif (caddr e) lab (not want)))
+			((eq op '|&&|)
+				(cond
+					(want
+						(setq l2 (a:newlab))
+						(a:jmpif (caddr e) l2 nil)
+						(a:jmpif (cadddr e) lab t)
+						(a:label l2))
+					(t
+						(a:jmpif (caddr e) lab nil)
+						(a:jmpif (cadddr e) lab nil))))
+			((eq op '|\|\||)
+				(cond
+					(want
+						(a:jmpif (caddr e) lab t)
+						(a:jmpif (cadddr e) lab t))
+					(t
+						(setq l2 (a:newlab))
+						(a:jmpif (caddr e) l2 t)
+						(a:jmpif (cadddr e) lab nil)
+						(a:label l2))))
+			(t
+				(a:val e)
+				(a:out (cond (want "	cbnz	x0, ") (t "	cbz	x0, ")) lab)))))))
+
+; the same conditions as a 0 or 1 in x0, for when the value is wanted
+(def a:boolval (lambda (e)
+	(prog (op lt le)
+		(setq op (car e))
+		(return (cond
+			((memq op '(|==| |!=| |<| |>| |<=| |>=|))
+				(a:val (caddr e))
+				(a:push)
+				(a:val (cadddr e))
+				(a:pop "x1")
+				(a:out "	cmp	x1, x0")
+				(a:out "	cset	x0, " (a:cc op)))
+			(t
+				(setq lt (a:newlab) le (a:newlab))
+				(a:jmpif e lt t)
+				(a:out "	mov	x0, #0")
+				(a:out "	b	" le)
+				(a:label lt)
+				(a:out "	mov	x0, #1")
+				(a:label le)))))))
+
+;-----------------------------------------------------------------------
+; Calls
+;-----------------------------------------------------------------------
+; AAPCS64: the first eight arguments go in x0..x7. Each is evaluated and
+; pushed, then popped back in reverse, so that evaluating one argument
+; cannot clobber another.
+
+(def a:call (lambda (e)
+	(prog (fn args n i direct)
+		(setq fn (caddr e) args (cdddr e) n (length args))
+		(cond
+			((greaterp n 8)
+				(c:error "asm: more than eight arguments not supported")
+				(setq n 8)))
+		; Direct iff the callee's TYPE is ftn-ret. A global variable
+		; holding a function pointer also has car 'global, but its type
+		; is ptr-to ftn-ret, and branching to its address would execute
+		; the variable rather than the function.
+		(setq direct (and (eq (car fn) 'global) (eq (car (cadr fn)) 'ftn-ret)))
+		; For an indirect call the callee is evaluated first and left
+		; deepest on the stack, so that evaluating the arguments cannot
+		; disturb it.
+		(or direct (prog nil (a:val fn) (a:push) (return nil)))
+		(do ((l args (cdr l)))
+			((null l))
+			(a:val (car l))
+			(a:push))
+		(setq i n)
+		(do () ((lessp i 1))
+			(a:pop (concat 'x (sub1 i)))
+			(setq i (sub1 i)))
+		(cond
+			(direct (a:out "	bl	" (a:name (caddr fn))))
+			(t (a:pop "x9") (a:out "	blr	x9")))
+		(return nil))))
+
+;-----------------------------------------------------------------------
+; Statements
+;-----------------------------------------------------------------------
+
+(def a:stat (lambda (s)
+	(prog (h)
+		(and (null s) (return nil))
+		(setq h (car s))
+		(return (cond
+			((eq h '|{|) (a:statlist (cadddr s)))
+			((eq h 'expr) (and (cadddr s) (a:val (cadddr s))))
+			((eq h '|;|) nil)
+			((eq h 'if) (a:if s))
+			((eq h 'while) (a:while s))
+			((eq h 'do) (a:dowhile s))
+			((eq h 'for) (a:for s))
+			((eq h 'switch) (a:switch s))
+			((eq h 'case)
+				(a:label (a:caselab s))
+				(a:stat (car (cddddr s))))
+			((eq h 'default)
+				(a:label (a:caselab s))
+				(a:stat (cadddr s)))
+			((eq h 'return) (a:return s))
+			((eq h 'break)
+				(cond
+					(a:brklab (a:out "	b	" a:brklab))
+					(t (c:error "asm: break outside a loop or switch"))))
+			((eq h 'continue)
+				(cond
+					(a:contlab (a:out "	b	" a:contlab))
+					(t (c:error "asm: continue outside a loop"))))
+			(t (c:error "asm: unknown statement" h)))))))
+
+(def a:statlist (lambda (l)
+	(do ((x l (cdr x))) ((null x)) (a:stat (car x)))))
+
+(def a:if (lambda (s)
+	(prog (c th el lelse lend)
+		(setq c (cadddr s) th (car (cddddr s)) el (cadr (cddddr s)))
+		(setq lelse (a:newlab) lend (a:newlab))
+		(a:jmpif c lelse nil)
+		(a:stat th)
+		(cond
+			(el
+				(a:out "	b	" lend)
+				(a:label lelse)
+				(a:stat el)
+				(a:label lend))
+			(t (a:label lelse)))
+		(return nil))))
+
+(def a:while (lambda (s)
+	(prog (a:brklab a:contlab ltop)
+		(setq ltop (a:newlab) a:contlab ltop a:brklab (a:newlab))
+		(a:label ltop)
+		(a:jmpif (cadddr s) a:brklab nil)
+		(a:stat (car (cddddr s)))
+		(a:out "	b	" ltop)
+		(a:label a:brklab)
+		(return nil))))
+
+(def a:dowhile (lambda (s)
+	(prog (a:brklab a:contlab ltop)
+		(setq ltop (a:newlab) a:contlab (a:newlab) a:brklab (a:newlab))
+		(a:label ltop)
+		(a:stat (cadddr s))
+		(a:label a:contlab)
+		(a:jmpif (car (cddddr s)) ltop t)
+		(a:label a:brklab)
+		(return nil))))
+
+(def a:for (lambda (s)
+	(prog (a:brklab a:contlab e1 c e3 body ltop)
+		(setq e1 (cadddr s) c (car (cddddr s))
+		      e3 (cadr (cddddr s)) body (caddr (cddddr s)))
+		(setq ltop (a:newlab) a:contlab (a:newlab) a:brklab (a:newlab))
+		(and e1 (a:val e1))
+		(a:label ltop)
+		(and c (a:jmpif c a:brklab nil))
+		(a:stat body)
+		(a:label a:contlab)
+		(and e3 (a:val e3))
+		(a:out "	b	" ltop)
+		(a:label a:brklab)
+		(return nil))))
+
+; A switch is a chain of compares. Case labels are collected from the
+; body first so that the dispatch can be emitted before it.
+(def a:switch (lambda (s)
+	(prog (a:brklab cases dflt body)
+		(setq body (car (cddddr s)))
+		(setq a:brklab (a:newlab))
+		(setq cases (a:cases body))
+		(setq dflt (a:dflt body))
+		(a:val (cadddr s))
+		(do ((l cases (cdr l)))
+			((null l))
+			(a:imm "x1" (caar l))
+			(a:out "	cmp	x0, x1")
+			(a:out "	b.eq	" (cdar l)))
+		(a:out "	b	" (cond (dflt dflt) (t a:brklab)))
+		(a:stat body)
+		(a:label a:brklab)
+		(return nil))))
+
+; Walk the switch body assigning a label to every case and default, and
+; hang it on the statement so a:stat can emit it in place.
+(def a:cases (lambda (body)
+	(prog (l r)
+		(setq l (cond ((eq (car body) '|{|) (cadddr body)) (t (ncons body))))
+		(do ((x l (cdr x)) (s))
+			((null x))
+			(setq s (car x))
+			(cond
+				((eq (car s) 'case)
+					(setq r (nconc r (ncons (cons (cadddr s) (a:caselab s))))))))
+		(return r))))
+
+; NOTE: a (return) here would return from the do, not from a:dflt -- do
+; is itself a prog-like block -- so the label has to come back in a
+; variable. Getting this wrong silently sends every unmatched switch to
+; the break label instead of to default.
+(def a:dflt (lambda (body)
+	(prog (l r)
+		(setq l (cond ((eq (car body) '|{|) (cadddr body)) (t (ncons body))))
+		(do ((x l (cdr x)))
+			((null x))
+			(and (null r) (eq (caar x) 'default)
+				(setq r (a:caselab (car x)))))
+		(return r))))
+
+; One label per case statement. The dispatch is emitted before the body,
+; so the label has to be decided in the first walk and found again in the
+; second; the statement's own identity is the key.
+(setq a:caselabs nil)
+
+(def a:caselab (lambda (s)
+	(prog (e)
+		(setq e (assoc (maknum s) a:caselabs))
+		(cond
+			(e (return (cdr e)))
+			(t
+				(setq e (cons (maknum s) (a:newlab)))
+				(setq a:caselabs (cons e a:caselabs))
+				(return (cdr e)))))))
+
+(def a:return (lambda (s)
+	(prog nil
+		(and (cadddr s) (a:val (cadddr s)))
+		(a:out "	b	" a:retlab)
+		(return nil))))
+
+;-----------------------------------------------------------------------
+; Functions
+;-----------------------------------------------------------------------
+
+(def a:function (lambda (d)
+	(prog (n args frame sem s i)
+		; (function-definition name ftype args body sem frame)
+		(setq n (cadr d) args (cadddr d) sem (nth 5 d) frame (nth 6 d))
+		(setq a:retlab (a:newlab) a:brklab nil a:contlab nil)
+		(a:frame frame)
+		(a:out "	.globl	" (a:name n))
+		(a:out "	.p2align	2")
+		(a:label (a:name n))
+		(a:out "	stp	x29, x30, [sp, #-16]!")
+		(a:out "	mov	x29, sp")
+		(and (greaterp a:framesize 0)
+			(a:out "	sub	sp, sp, #" a:framesize))
+		; spill the incoming argument registers into their slots
+		(setq i 0)
+		(do ((l args (cdr l)))
+			((null l))
+			(setq s (a:slot (car l)))
+			(cond
+				((null s) (c:error "asm: no slot for parameter" (car l)))
+				(t
+					(a:out "	sub	x9, x29, #" (cadddr s))
+					(cond
+						((a:charp (caddr s))
+							(a:out "	strb	w" i ", [x9]"))
+						(t (a:out "	str	x" i ", [x9]")))))
+			(setq i (add1 i)))
+		(a:stat sem)
+		(a:label a:retlab)
+		(a:out "	mov	sp, x29")
+		(a:out "	ldp	x29, x30, [sp], #16")
+		(a:out "	ret")
+		(return nil))))
+
+;-----------------------------------------------------------------------
+; A whole compilation
+;-----------------------------------------------------------------------
+
+(def a:gen (lambda (defs file)
+	(prog (a:port)
+		(setq a:port (cond ((null file) nil) (t (fileopen file "w"))))
+		(setq a:strings nil a:labno 0 a:caselabs nil)
+		(a:out "	.section	__TEXT,__text,regular,pure_instructions")
+		(do ((l defs (cdr l)))
+			((null l))
+			(and (eq (caar l) 'function-definition) (a:function (car l))))
+		; storage for file-scope objects, skipping functions. An object
+		; with an initialiser goes in __DATA with its value; one without
+		; goes to .comm and the linker zeroes it.
+		(do ((l c:globals (cdr l)) (g))
+			((null l))
+			(setq g (car l))
+			(cond
+				((eq (car (caddr g)) 'ftn-ret) nil)
+				((cadddr g) (a:datadef g))
+				((eq (cadr g) 'static) (a:lcomm (car g) (c:sizeof (caddr g))))
+				(t (a:comm (car g) (c:sizeof (caddr g))))))
+		(cond
+			(a:strings
+				(a:out "	.section	__TEXT,__cstring,cstring_literals")
+				(do ((l a:strings (cdr l)))
+					((null l))
+					(a:label (caar l))
+					(a:out "	.asciz	\"" (a:escape (cdar l)) "\""))))
+		(and a:port (close a:port))
+		(return t))))
+
+;-----------------------------------------------------------------------
+; Initialised data
+;-----------------------------------------------------------------------
+; a:datadef emits one object into __DATA. a:initval walks the type and
+; the value tree together, so that the right directive is chosen for each
+; scalar and any tail the initialiser did not cover is zeroed.
+
+(def a:datadef (lambda (g)
+	(prog (n ty)
+		(setq n (car g) ty (caddr g))
+		(a:out "	.section	__DATA,__data")
+		(a:out "	.p2align	" (a:log2 (a:align ty)))
+		(or (eq (cadr g) 'static) (a:out "	.globl	" (a:name n)))
+		(a:label (a:name n))
+		(a:initval ty (cadddr g))
+		(a:out "	.section	__TEXT,__text,regular,pure_instructions")
+		(return nil))))
+
+(def a:zero (lambda (n)
+	(and (greaterp n 0) (a:out "	.space	" n))))
+
+(def a:initval (lambda (ty v)
+	(prog (dim esz l done)
+		(setq dim (get (car ty) 'c:arraydim))
+		(return (cond
+			; char buf[] = "text"
+			((and dim (a:charp (cdr ty)) (eq (car v) 'init-str))
+				(a:out "	.asciz	\"" (a:escape (cadr v)) "\"")
+				(a:zero (diff (c:sizeof ty) (add1 (length (explode (cadr v)))))))
+			; any other array: element by element, then zero the tail
+			(dim
+				(setq esz (c:sizeof (cdr ty)) done 0)
+				(setq l (cond
+					((eq (car v) 'init-list) (cadr v))
+					(t (ncons v))))
+				(do ((x l (cdr x)))
+					((null x))
+					(a:initval (cdr ty) (car x))
+					(setq done (add1 done)))
+				(a:zero (diff (c:sizeof ty) (times done esz))))
+			; a braced list initialising a struct: members in order
+			((eq (car v) 'init-list)
+				(do ((x (cadr v) (cdr x)))
+					((null x))
+					(a:initval c:typeint (car x)))
+				nil)
+			; scalars
+			((eq (car v) 'init-int)
+				(cond
+					((a:charp ty) (a:out "	.byte	" (cadr v)))
+					(t (a:out "	.quad	" (cadr v)))))
+			((eq (car v) 'init-str) (a:out "	.quad	" (a:strdata (cadr v))))
+			((eq (car v) 'init-sym) (a:out "	.quad	" (a:name (cadr v))))
+			(t (c:error "asm: bad initialiser") nil))))))
+
+; a string used as a value needs a label in __cstring to point at
+(def a:strdata (lambda (s)
+	(prog (l)
+		(setq l (a:newlab))
+		(setq a:strings (nconc a:strings (ncons (cons l s))))
+		(return l))))
+
+; C escapes for the assembler
+(def a:escape (lambda (s)
+	(prog (r)
+		(setq r nil)
+		(do ((l (explode s) (cdr l)) (c))
+			((null l))
+			(setq c (car l))
+			; Built from character codes rather than written as
+			; |\"| and friends: PC-LISP's scanner does not respect
+			; vertical bars around a double quote and would start a
+			; string in the middle of the symbol.  92 is backslash,
+			; 110 n, 116 t, 34 quote.
+			(setq r (cond
+				((eq c (ascii 10)) (nconc r (list (ascii 92) (ascii 110))))
+				((eq c (ascii 9)) (nconc r (list (ascii 92) (ascii 116))))
+				((eq c (ascii 34)) (nconc r (list (ascii 92) (ascii 34))))
+				((eq c (ascii 92)) (nconc r (list (ascii 92) (ascii 92))))
+				(t (nconc r (ncons c))))))
+		(return (cond ((null r) "") (t (get_pname (implode r))))))))
+
+;-----------------------------------------------------------------------
+; Driver
+;-----------------------------------------------------------------------
+; (c:compile "foo.c" "foo.s")
+
+(def c:compile (lambda (src out)
+	(prog (d)
+		(c:open src)
+		(setq d (c:xdefns))
+		(c:close)
+		(cond
+			((greaterp c:errcount 0)
+				(princ "compilation failed: ")
+				(princ c:errcount)
+				(princ " error(s)")
+				(terpr)
+				(return nil)))
+		(a:gen d out)
+		(return t))))

@@ -20,7 +20,7 @@ BLOUT    = test/.last-run-bl
 # which every caller here ignores.
 BLCFLAGS = -std=gnu89 -O2 -Wno-deprecated-non-prototype -Wno-return-type
 
-.PHONY: all interp test test-bl repl repl-bl clean
+.PHONY: all interp test test-bl test-cc test-cc-bl test-all repl repl-bl clean
 
 all: interp $(BL)
 
@@ -54,6 +54,17 @@ test-bl: $(BL)
 	else \
 		echo "*** TESTS FAILED (brucelisp) ***"; exit 1; \
 	fi
+
+# Compile C to arm64, assemble and link it with the system toolchain,
+# run it, and check what it actually did. Nothing here trusts the
+# compiler's own account of its output.
+test-cc: $(LISP)
+	@test/run-cc.sh $(LISP)
+
+test-cc-bl: $(BL)
+	@test/run-cc.sh $(BL)
+
+test-all: test test-bl test-cc test-cc-bl
 
 repl: $(LISP)
 	@$(LISP) lib/boot.l

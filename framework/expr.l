@@ -278,9 +278,20 @@
 ; only route to an undecayed ftn-ret type. Anything else -- a call through
 ; a pointer variable, say -- is passed along as it stands.
 (def c:callee (lambda (x)
-	(cond
-		((and (symbolp x) (c:ident x)) (list 'function x))
-		(t x))))
+	(prog (d)
+		(return (cond
+			((not (and (symbolp x) (c:ident x))) x)
+			; a local or parameter holding a function pointer is a
+			; variable: evaluate it and call through it
+			((get x 'c:local) x)
+			((get x 'c:arg) x)
+			((and
+				(setq d (get x 'c:global))
+				(eq (car d) 'var)
+				(dtpr (caddr d))
+				(not (eq (car (caddr d)) 'ftn-ret)))
+				x)
+			(t (list 'function x)))))))
 
 ; Arguments are parsed one precedence level above comma, so that a comma
 ; separates arguments instead of building a comma expression.
@@ -365,7 +376,7 @@
 			((null (cddr x))
 				(setq a (c:foldconst (cadr x)))
 				(return (cond
-					((eq op 'u-) (minus a))
+					((eq op 'u-) (diff 0 a))
 					((eq op '|~|) (boole 6 a -1))
 					((eq op '|!|) (cond ((zerop a) 1) (t 0)))
 					(t (c:error "not a constant expression") 0))))
@@ -387,3 +398,62 @@
 					((eq op '|^|) (boole 6 a b))
 					((eq op '|\||) (boole 7 a b))
 					(t (c:error "not a constant expression") 0))))))))
+
+;-----------------------------------------------------------------------
+; Initialisers
+;-----------------------------------------------------------------------
+; EXTENSION, not a reconstruction: K&R has initialised data and Tiny C did
+; not. Without it every table has to be built by hand at run time, which
+; is the single biggest distortion a program like an interpreter suffers
+; under this language.
+;
+; The value tree is deliberately simple, because a file-scope initialiser
+; in C must be a constant expression:
+;
+;	(init-int n)		42, -2, 'a'
+;	(init-str "text")	a string literal
+;	(init-sym name)		the address of a function or object
+;	(init-list (...))	a braced list, nestable
+;
+; Only file-scope initialisers are accepted. A local one would have to
+; become an assignment in the prologue; K&R style declares and then
+; assigns, so nothing here needs it.
+
+(def c:initialiser (lambda nil
+	(prog (c)
+		(c:get c)
+		(return (cond
+			((eq c '|{|) (c:initlist))
+			((stringp c) (list 'init-str c))
+			((fixp c) (list 'init-int c))
+			((eq c '|-|)
+				(c:get c)
+				(cond
+					((fixp c) (list 'init-int (diff 0 c)))
+					(t (c:error "bad initialiser") (list 'init-int 0))))
+			((and (c:ident c)
+			      (get c 'c:global)
+			      (eq (car (get c 'c:global)) 'enum))
+				(list 'init-int (cadr (get c 'c:global))))
+			((c:ident c) (list 'init-sym c))
+			(t (c:error "bad initialiser" c) (list 'init-int 0)))))))
+
+; NOTE: this is a separate function because a prog label may not sit
+; inside a cond clause -- it has to be at the top level of the body.
+(def c:initlist (lambda nil
+	(prog (c l)
+	loop
+		(c:get c)
+		(cond
+			((eq c '|}|) (return (list 'init-list l)))
+			(t (c:unget c)))
+		(setq l (nconc l (ncons (c:initialiser))))
+		(c:get c)
+		(cond
+			((eq c '|,|) (go loop))
+			((eq c '|}|) (return (list 'init-list l)))
+			(t
+				(c:unget c)
+				(c:error "expected , or } in initialiser")
+				(return (list 'init-list l))))
+		(go loop))))

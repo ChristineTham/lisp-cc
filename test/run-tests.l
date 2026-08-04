@@ -325,9 +325,9 @@
 
 (t:check 'ex-cast        (t:parse "(char) a")   '(cast (char) a))
 (t:check 'ex-cast-ptr    (t:parse "(char *) a") '(cast (ptr-to char) a))
-(t:check 'ex-sizeof      (t:parse "sizeof (int)")  4)
+(t:check 'ex-sizeof      (t:parse "sizeof (int)")  8)
 (t:check 'ex-sizeof-char (t:parse "sizeof (char)") 1)
-(t:check 'ex-sizeof-ptr  (t:parse "sizeof (char *)") 4)
+(t:check 'ex-sizeof-ptr  (t:parse "sizeof (char *)") 8)
 (t:check 'ex-const-fold  (prog nil (c:opens "2 + 3 * 4") (return (c:const))) 14)
 
 ; An undeclared name in call position becomes an extern function
@@ -389,13 +389,13 @@
 ; VAX layout: char is 1 byte, everything else a 4 byte word, and a struct
 ; is padded to its own alignment.
 (t:xdefns "struct s1 { int a; char b; int c; }; ")
-(t:check 'dc-struct-size   (get 's1 'c:structtype) '(struct s1 12 4))
+(t:check 'dc-struct-size   (get 's1 'c:structtype) '(struct s1 24 8))
 (t:check 'dc-member-a      (caddr (get 'a 'c:member)) 0)
-(t:check 'dc-member-b      (caddr (get 'b 'c:member)) 4)
-(t:check 'dc-member-c      (caddr (get 'c 'c:member)) 8)
+(t:check 'dc-member-b      (caddr (get 'b 'c:member)) 8)
+(t:check 'dc-member-c      (caddr (get 'c 'c:member)) 16)
 
 (t:xdefns "union u1 { int a1; char b1; }; ")
-(t:check 'dc-union-size (get 'u1 'c:uniontype) '(union u1 4 4))
+(t:check 'dc-union-size (get 'u1 'c:uniontype) '(union u1 8 8))
 
 (t:xdefns "enum col { RED, GREEN, BLUE }; ")
 (t:check 'dc-enum-first (get 'RED 'c:global)   '(enum 0))
@@ -533,7 +533,7 @@
 ;   (t |->| type base (* (int) index (integer (int) SCALE)))
 (def t:scale (lambda (e)
 	(caddr (cadddr (car (cddddr (c:exprsem e)))))))
-(t:check 'fix-scale-int    (t:scale '(|[| ba bi)) 4)
+(t:check 'fix-scale-int    (t:scale '(|[| ba bi)) 8)
 (t:check 'fix-scale-char   (t:scale '(|[| bc bi)) 1)
 
 ; fst.l -- the member operators are registered in c:semfuncs, so member
@@ -593,14 +593,14 @@
 
 ; Member alignment: the char leaves the offset at 1, so the int belongs
 ; at 4 and the struct rounds up to 8.
-(t:check 'fcc-struct-type   (get 's2 'c:structtype) '(struct s2 8 4))
+(t:check 'fcc-struct-type   (get 's2 'c:structtype) '(struct s2 16 8))
 (t:check 'fcc-member-char   (caddr (get 'sa 'c:member)) 0)
-(t:check 'fcc-member-int    (caddr (get 'sb 'c:member)) 4)
+(t:check 'fcc-member-int    (caddr (get 'sb 'c:member)) 8)
 
 ; The array dimension must be the NUMBER 4, not the symbol array-of-4.
 (t:check 'fcc-array-type    (get 'tb 'c:global) '(var nil (array-of-4 int)))
 (t:check 'fcc-array-dim     (get 'array-of-4 'c:arraydim) 4)
-(t:check 'fcc-array-size    (c:sizeof '(array-of-4 int)) 16)
+(t:check 'fcc-array-size    (c:sizeof '(array-of-4 int)) 32)
 
 (t:check 'fcc-pointer       (get 'cp2 'c:global) '(var nil (ptr-to char)))
 

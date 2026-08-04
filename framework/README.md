@@ -96,6 +96,11 @@ what was wrong. The test suite has a regression for every one.
 | [decl.l](../decl.l) ×2 | Called `c:ungetc`, which does not exist | `c:unget` |
 | [fcc.l](../fcc.l) `c:init` | `setq p` with `p` unbound — the `do` bound an unused `r` | Binds `p` |
 | [fcc.l](../fcc.l) `c:statsems` | Stray literal `while` in the `do` entry; bare `nil` where `case` needs a checker | Matches `fst.l` |
+| [semp.l](../semp.l) `\|c:.sem\|` | Handed `\|c:->sem\|` an already-flagless form, which then took the operand for the type — so **every** `s.m` was "bad accessing of aggregate member" | Passes the flagged form |
+| [semp.l](../semp.l) `c:arithsem` | `p - n` emitted `ptradd`, so it **added**. `ptrsub` was in `c:binops` all along and never generated | Emits `ptrsub` |
+| [semp.l](../semp.l) `c:makebool` | Called `c:rchar` with a flagless form, so its `(cdr expr)` stripped the *operator*; `while (*s)` lost its address computation | Re-flags before the call |
+| [decl.l](decl.l) `c:defn` | A definition could not follow a declaration of the same function — `struct O *rd();` then `rd(){...}` was "already defined" | Allows it |
+| [sem2.l](sem2.l) `c:chkretexpr` | `return a == b;` was rejected: a comparison has type `c:bool`, not `int` | Accepts `c:bool` |
 
 ### A gap in the reconstruction, found by compiling real code
 

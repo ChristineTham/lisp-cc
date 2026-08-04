@@ -21,9 +21,12 @@ make test
 
 ```bash
 make          # build both interpreters (seconds, needs only a C compiler)
-make test     # 175 tests on PC-LISP
-make test-bl  # the same 175 tests on brucelisp
-make repl     # interactive session with the compiler front end loaded
+make test        # 175 tests on PC-LISP
+make test-bl     # the same 175 tests on brucelisp
+make test-cc     # compile C to arm64, link it, run it, check what it did
+make test-cc-bl  # the same, hosted on brucelisp
+make test-all    # all four
+make repl        # interactive session with the compiler front end loaded
 ```
 
 There are **two** interpreters, and the same Lisp sources pass on both — see
@@ -402,11 +405,30 @@ names survive, so writing one would be new design, not recovery.
 Every deduction and every place invention was needed is set out in
 [`framework/README.md`](framework/README.md).
 
-### What still cannot run
+### It generates code
 
-**Code generation.** Everything upstream of it works: K&R C source → tokens → parse tree →
-typed semantic form. `cfasl` ([`fst.l:176`](fst.l:176)) loaded `clex.o`, a VAX object file,
-into the running Lisp; it is stubbed with a diagnostic.
+[`framework/asm.l`](framework/asm.l) emits **arm64 assembly** for Apple/Mach-O, which
+`clang` assembles and links:
+
+```lisp
+(c:compile "prog.c" "prog.s")
+```
+```bash
+cc prog.s -o prog && ./prog
+```
+
+The 1987 target was a VAX; only three stub names survived (`a:globl`, `a:comm`,
+`a:lcomm`), so the generator is new work rather than a reconstruction. Retargeting also
+made `int` the machine word — 8 bytes — which is what K&R means by "the natural size of
+the machine", and is forced anyway: Tiny C has no `long`, so unless `int` is as wide as a
+pointer no program in this language can hold an address.
+
+`make test-cc` compiles seven programs, links them with the system toolchain, runs them
+and checks the result. Nothing in that loop trusts the compiler's own account of its
+output.
+
+`cfasl` ([`fst.l:176`](fst.l:176)) loaded `clex.o`, a VAX object file, into the running
+Lisp; it is stubbed with a diagnostic.
 
 Full detail in [`PORTING.md`](PORTING.md).
 

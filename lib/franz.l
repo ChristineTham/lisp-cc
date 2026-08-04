@@ -26,6 +26,12 @@
 (def ncons (lambda (x)
 	(cons x nil)))
 
+; (minus x) -- negation. Franz has it; PC-LISP does not and brucelisp
+; does, so anything using it works on one host and dies on the other.
+; Defined here so both agree.
+(def minus (lambda (x)
+	(diff 0 x)))
+
 ; (symbolp x) -- true of symbols only. PC-LISP has (type x) but no symbolp.
 ; nil is a symbol in Franz, and the compiler depends on that: c:ident is
 ; applied to tokens that may be nil.

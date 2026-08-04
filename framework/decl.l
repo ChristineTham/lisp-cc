@@ -153,7 +153,15 @@
 			((eq c:where 'at-outer)
 				(and (eq s 'register)
 					(c:error "register declaration at outer level"))
-				(c:defn n 'c:global (list 'var s c:curtype)))
+				(c:defn n 'c:global (list 'var s c:curtype))
+				; Remember it for the code generator, which has to emit
+				; storage for every file-scope object that is defined
+				; here rather than merely declared extern.
+				(or (eq s 'extern)
+					(setq c:globals
+						(nconc c:globals
+							(ncons (list n s c:curtype c:initval)))))
+				t)
 			((eq c:where 'at-local)
 				(c:defn n 'c:local (list 'local c:curtype c:localoff))
 				(setq c:localoff
@@ -186,10 +194,23 @@
 					(return t)))
 			(t (c:error "INTERNAL: bad declaration context" c:where)))))))
 
+; A definition may replace a prior extern FUNCTION declaration. That
+; covers both an explicit forward declaration -- struct O *rd(); and
+; then the definition -- and the implicit one expr.l creates for a name
+; used in call position before it is defined (see msgs). Neither is a
+; redefinition in C. Data declarations are still caught.
+(def c:implicitfn (lambda (old)
+	(and
+		(dtpr old)
+		(eq (car old) 'var)
+		(dtpr (caddr old))
+		(eq (car (caddr old)) 'ftn-ret))))
+
 (def c:defn (lambda (n p v)
 	(cond
 		((null n) nil)
-		((get n p) (c:error 'identifier n "already defined"))
+		((and (get n p) (not (c:implicitfn (get n p))))
+			(c:error 'identifier n "already defined"))
 		((c:ident n) (putprop n v p))
 		(t (c:error "expected an identifier, got" n)))))
 
@@ -298,9 +319,18 @@
 ;-----------------------------------------------------------------------
 ; Sizes and alignment
 ;-----------------------------------------------------------------------
-; VAX sizes, matching the target the course generated code for: char is 1
-; byte, everything else is a 4 byte word. c:alignval is set as a side
-; effect, which is how c:declare above learns the alignment.
+; arm64 (LP64) sizes.  The 1987 target was a VAX, where char was 1 byte
+; and everything else a 4 byte word; see git history for that version.
+;
+; int is 8 bytes here, not 4.  That is a retargeting decision, not an
+; oversight: K&R defines int as "the natural size of the machine", and on
+; arm64 that is 64 bits.  It also has a consequence that matters -- Tiny C
+; has no long, so int is the ONLY integer type, and unless it is as wide
+; as a pointer no program in this language can hold an address in an
+; integer.  A Lisp cannot be written without that.
+;
+; c:alignval is set as a side effect, which is how c:declare learns the
+; alignment.
 
 (def c:sizeof (lambda (typ)
 	(prog (ca x)
@@ -308,8 +338,8 @@
 		(return (cond
 			((eq ca 'void) 0)
 			((eq ca 'char) 1)
-			((eq ca 'c:bool) (setq c:alignval 4) 4)
-			((memq ca '(ftn-ret int ptr-to enum)) (setq c:alignval 4) 4)
+			((eq ca 'c:bool) (setq c:alignval 8) 8)
+			((memq ca '(ftn-ret int ptr-to enum)) (setq c:alignval 8) 8)
 			((setq x (get ca 'c:arraydim))
 				(times x (c:sizeof (cdr typ))))
 			((memq ca '(struct union))

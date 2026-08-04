@@ -389,6 +389,18 @@
 ; The scanner proper
 ;-----------------------------------------------------------------------
 
+; Fold a run of type synonyms into a single int, so that
+; "unsigned long h" reaches the parser as "int h".
+(def c:foldsyn (lambda (tk)
+	(prog (nx)
+		(and (null (memq tk c:typesynonyms)) (return tk))
+	loop
+		(setq nx (c:scan1))
+		(cond
+			((memq nx c:typesynonyms) (go loop))
+			((eq nx 'int) (go loop))
+			(t (c:unget nx) (return 'int))))))
+
 (def c:scan (lambda nil
 	(prog (ch)
 		(setq ch (c:skipspace))
@@ -409,7 +421,10 @@
 			(c:toklist
 				(setq x (car c:toklist) c:toklist (cdr c:toklist))
 				(return x))
-			(t (return (c:scan)))))))
+			(t (return (c:foldsyn (c:scan1))))))))
+
+; c:scan1 is the raw scanner; c:token folds type synonyms over it.
+(def c:scan1 (lambda nil (c:scan)))
 
 (def c:unget (lambda (x)
 	(setq c:toklist (cons x c:toklist))
@@ -497,7 +512,15 @@
 (setq c:storage-classes '(extern static register typedef))
 (setq c:keywords '(char int void extern static register typedef
 	struct union enum sizeof if else while do for switch
-	case default return break continue))
+	case default return break continue long unsigned short signed))
+
+; long, unsigned, short and signed are accepted and mapped to int. On
+; this target int is already the machine word, so long IS int; and Tiny C
+; has no notion of signedness, so unsigned is int too. They are mapped
+; rather than added to c:base-types because semp.l compares types with
+; eq -- a distinct (long) type would be incompatible with (int)
+; everywhere, which is not what C means.
+(setq c:typesynonyms '(long unsigned short signed))
 (setq c:chartoks c:punctuators)
 
 (setq c:binprec '(

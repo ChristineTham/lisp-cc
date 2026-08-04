@@ -44,7 +44,8 @@ struct O {
 O *nil, *tee, *lam, *nlam, *lex, *mac, *quot, *dot, *eofo;
 O *oblist[1021];
 O *argv_[256];
-int argn_;
+int argn_;				/* top of the lexpr argument stack */
+int argbase_;				/* base of the current lexpr frame */
 
 jmp_buf *ejmp;
 char errbuf[256];
@@ -609,7 +610,7 @@ apfn(fn, args, form)
 	O *fn, *args, *form;
 {
 	O *body, *r, *k;
-	int b0, i, n;
+	int b0, i, n, ob;
 
 	if(fn == 0)
 		err("undefined function", (O *)0);
@@ -633,13 +634,16 @@ apfn(fn, args, form)
 		if(argn_ + n >= 250)
 			err("lexpr overflow", (O *)0);
 		i = argn_;
+		ob = argbase_;
 		for(r = args; r != nil; r = D(r))
 			argv_[argn_++] = A(r);
+		argbase_ = i;
 		bindargs(car_(D(fn)), cons(fix((long)n), nil));
 		r = nil;
 		for(; body != nil; body = D(body))
 			r = ev(A(body));
 		argn_ = i;
+		argbase_ = ob;
 		unbind(b0);
 		return r;
 	} else {
@@ -954,7 +958,7 @@ static O *fget(a) O *a;
 
 	s = arg1(a);
 	i = arg2(a);
-	if(s == 0 || s == nil || s->t != SYM)
+	if(s == 0 || s->t != SYM)
 		return nil;
 	for(p = PL(s); p && p != nil; p = D(D(p)))
 		if(A(p) == i)
@@ -1199,23 +1203,27 @@ static O *flsh(a) O *a;
 	return fix(n >= 0 ? v << n : v >> -n);
 }
 
-/* franz boole: key indexes the truth table.  1 and, 6 xor, 7 or. */
+/*
+ * franz boole.  the key is a pdp-10 boolean function code, not a truth
+ * table index: 1 is and, 6 is xor, 7 is or.  those are the documented
+ * ones and the only ones expr.l uses.
+ */
 static O *fboole(a) O *a;
 {
-	long k, x, y, r;
-	int i, b;
+	long k, r, y;
 
 	k = ival(arg1(a));
 	r = ival(arg2(a));
 	for(a = D(D(a)); a != nil; a = D(a)){
 		y = ival(A(a));
-		x = r;
-		r = 0;
-		for(i = 0; i < 32; i++){
-			b = (int)(((x>>i)&1)*2 + ((y>>i)&1));
-			if(k & (1L<<b))
-				r |= 1L<<i;
-		}
+		if(k == 1)
+			r &= y;
+		else if(k == 6)
+			r ^= y;
+		else if(k == 7)
+			r |= y;
+		else
+			err("boole: only keys 1, 6 and 7 are supported", (O *)0);
 	}
 	return fix(r);
 }
@@ -1318,9 +1326,9 @@ static O *farg(a) O *a;
 	long n;
 
 	n = ival(arg1(a));
-	if(n < 1 || n > argn_)
+	if(n < 1 || argbase_ + n > argn_)
 		err("arg out of range", (O *)0);
-	return argv_[argn_ - n];
+	return argv_[argbase_ + n - 1];
 }
 
 static O *fexit(a) O *a;

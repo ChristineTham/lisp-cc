@@ -120,8 +120,11 @@
 ; (get nil 'c:arraydim), which is a hard error in the interpreter. Rather
 ; than change c:error's contract -- decl.l:108 clearly expects it to
 ; return -- the failure is contained here and the scanner resynchronised.
+(setq c:globals nil)
+
 (def c:xdefns (lambda nil
 	(prog (c defs d r)
+		(setq c:globals nil)
 	loop
 		(c:get c)
 		(cond
@@ -170,7 +173,7 @@
 (def c:xdefn (lambda nil
 	; c:where is read as a free variable by c:declare. c:decl binds it for
 	; the nested cases; at the outer level this is the binding.
-	(prog (s b c i c:args c:name c:where)
+	(prog (s b c i c:args c:name c:where c:initval)
 		(setq c:where 'at-outer)
 		(c:get c)
 		(setq s (cond
@@ -188,8 +191,13 @@
 			((eq c '|;|) (return t))	; a bare struct or enum elaboration
 			(t (c:unget c)))
 	loop
-		(setq c:args nil c:name nil)
+		(setq c:args nil c:name nil c:initval nil)
 		(setq i (c:item))
+		; an initialiser, if there is one
+		(c:get c)
+		(cond
+			((eq c '|=|) (setq c:initval (c:initialiser)))
+			(t (c:unget c)))
 		(c:get c)
 		(cond
 			((eq c '|;|)
@@ -207,7 +215,7 @@
 ; not declared is int, per K&R.
 (def c:function (lambda (s b i n args)
 	(prog (c c:locals c:localoff c:rettype c:curfn c:breakable c:continuable
-	       c:inswitch c:where ftype body sem)
+	       c:inswitch c:where ftype body sem frame)
 		(setq
 			c:where 'at-outer
 			c:curfn n
@@ -252,11 +260,22 @@
 		; reach the outer handler would make c:resync skip forward and
 		; swallow the NEXT definition.
 		(setq sem (car (errset (c:statsem body) nil)))
+		; Record the frame -- every parameter and local with its type, in
+		; declaration order -- BEFORE the scope is retracted, because the
+		; code generator needs it and c:popscope is about to delete it.
+		; Offsets are left to asm.l: slot assignment is a target decision.
+		(setq frame (c:frameof args (reverse c:locals)))
 		; Parameters and locals are scoped to this function, so retract
 		; them before the next definition. Without this a name reused in
 		; two functions would collide.
 		(c:popscope args c:locals)
-		(return (list 'function-definition n ftype args body sem)))))
+		(return (list 'function-definition n ftype args body sem frame)))))
+
+; ((name arg <type>) ... (name local <type>) ...)
+(def c:frameof (lambda (args locals)
+	(nconc
+		(mapcar '(lambda (a) (list a 'arg (cadr (get a 'c:arg)))) args)
+		(mapcar '(lambda (v) (list v 'local (cadr (get v 'c:local)))) locals))))
 
 (def c:popscope (lambda (args locals)
 	(do ((l args (cdr l))) ((null l)) (remprop (car l) 'c:arg))
