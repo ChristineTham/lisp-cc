@@ -41,19 +41,28 @@ struct O {
 #define PL(x)	((x)->u.s.pl)
 #define FN(x)	((x)->u.s.fn)
 
-O *nil, *tee, *lam, *nlam, *lex, *mac, *quot, *dot, *eofo;
+/*
+ * the lisp nil is spelled nilo in the c.  the compiler that has to
+ * compile this file is itself written in lisp and uses its own nilo
+ * internally to mean "no name here", so no tiny c program can declare
+ * an identifier called nil.
+ */
+O *nilo, *tee, *lam, *nlam, *lex, *mac, *quot, *dot, *eofo;
 O *oblist[1021];
 O *argv_[256];
 int argn_;				/* top of the lexpr argument stack */
 int argbase_;				/* base of the current lexpr frame */
 
-jmp_buf *ejmp;
+int *ejmp;			/* innermost errset: a JBLEN int buffer */
 char errbuf[256];
+char nmbuf[64];			/* nameof's fixnum buffer */
+int topjb[JBLEN];		/* the top level errset buffer */
 
 O *ev(), *mk(), *intern(), *rd(), *cons(), *fix(), *str_(), *ap();
 O *evlis(), *prg(), *car_(), *cdr_(), *cxr(), *loadf(), *copylist();
 char *strsave(), *nameof();
 pr(), bind(), unbind(), pratom(), unrdc(), defsub(), init();
+diag(), pnum(), numstr();
 
 /* ---------------------------------------------------------------- alloc */
 
@@ -63,8 +72,8 @@ al(n)
 {
 	char *p;
 
-	if((p = malloc((unsigned)n)) == 0){
-		fprintf(stderr, "bl: out of memory\n");
+	if((p = malloc(n)) == 0){
+		diag("out of memory");
 		exit(2);
 	}
 	return p;
@@ -142,18 +151,70 @@ str_(s)
 
 /* --------------------------------------------------------------- errors */
 
+/*
+ * the printf family is off limits here: varargs cross the 32/64 bit
+ * int boundary in ways a k&r compiler cannot see, so messages are put
+ * together by hand from fputs, putc and a number printer.
+ */
+diag(s)
+	char *s;
+{
+	fputs("bl: ", stderr);
+	fputs(s, stderr);
+	putc('\n', stderr);
+}
+
+pnum(f, n)
+	FILE *f;
+	long n;
+{
+	if(n < 0){
+		putc('-', f);
+		n = -n;
+	}
+	if(n > 9)
+		pnum(f, n/10);
+	putc('0' + n%10, f);
+}
+
+numstr(b, n)
+	char *b;
+	long n;
+{
+	char t[24];
+	int i, j;
+
+	i = 0;
+	j = 0;
+	if(n < 0){
+		b[j++] = '-';
+		n = -n;
+	}
+	if(n == 0)
+		t[i++] = '0';
+	while(n > 0){
+		t[i++] = '0' + n%10;
+		n = n/10;
+	}
+	while(i > 0)
+		b[j++] = t[--i];
+	b[j] = 0;
+}
+
+
 err(s, o)
 	char *s;
 	O *o;
 {
-	sprintf(errbuf, "%.180s", s);
+	errbuf[0] = 0;
+	strncat(errbuf, s, 180);
 	if(o && o->t == SYM){
 		strcat(errbuf, " ");
 		strncat(errbuf, NM(o), 60);
 	}
 	if(ejmp)
-		longjmp(*ejmp, 1);
-	fprintf(stderr, "bl: %s\n", errbuf);
+		longjmp(ejmp, 1);
+	diag(errbuf);
 	exit(1);
 }
 
@@ -162,10 +223,12 @@ err(s, o)
 hash(s)
 	char *s;
 {
-	unsigned h;
+	long h;
 
 	for(h = 0; *s; s++)
 		h = h*31 + (*s & 0xff);
+	if(h < 0)			/* the multiply wraps; int is signed here */
+		h = -h;
 	return h % 1021;
 }
 
@@ -270,7 +333,7 @@ rdlist()
 	O *hd, *tl, *o;
 	int c;
 
-	hd = nil;
+	hd = nilo;
 	tl = 0;
 	for(;;){
 		c = skip();
@@ -288,7 +351,7 @@ rdlist()
 				err("bad dot tail", (O *)0);
 			return hd;
 		}
-		o = cons(o, nil);
+		o = cons(o, nilo);
 		if(tl)
 			D(tl) = o;
 		else
@@ -401,7 +464,7 @@ rd()
 	if(c == '"')
 		return rdstr();
 	if(c == '\'')
-		return cons(quot, cons(rd(), nil));
+		return cons(quot, cons(rd(), nilo));
 	return rdtok(c);
 }
 
@@ -433,7 +496,7 @@ pratom(o, q)
 
 	switch(o->t){
 	case FIX:
-		fprintf(op, "%ld", o->u.i);
+		pnum(op, o->u.i);
 		return;
 	case STR:
 		if(!q){
@@ -483,7 +546,7 @@ pr(o, q)
 	for(;;){
 		pr(A(o), q);
 		o = D(o);
-		if(o == nil)
+		if(o == nilo)
 			break;
 		if(o->t != CONS){
 			fputs(" . ", op);
@@ -501,8 +564,8 @@ O *
 car_(o)
 	O *o;
 {
-	if(o == nil)
-		return nil;
+	if(o == nilo)
+		return nilo;
 	if(o->t != CONS)
 		err("car of non-list", o);
 	return A(o);
@@ -512,8 +575,8 @@ O *
 cdr_(o)
 	O *o;
 {
-	if(o == nil)
-		return nil;
+	if(o == nilo)
+		return nilo;
 	if(o->t != CONS)
 		err("cdr of non-list", o);
 	return D(o);
@@ -524,7 +587,7 @@ len(o)
 {
 	int n;
 
-	for(n = 0; o != nil && o->t == CONS; o = D(o))
+	for(n = 0; o != nilo && o->t == CONS; o = D(o))
 		n++;
 	return n;
 }
@@ -535,10 +598,10 @@ evlis(l)
 {
 	O *hd, *tl, *o;
 
-	hd = nil;
+	hd = nilo;
 	tl = 0;
-	for(; l != nil; l = D(l)){
-		o = cons(ev(A(l)), nil);
+	for(; l != nilo; l = D(l)){
+		o = cons(ev(A(l)), nilo);
 		if(tl)
 			D(tl) = o;
 		else
@@ -551,12 +614,12 @@ evlis(l)
 bindargs(vars, vals)
 	O *vars, *vals;
 {
-	while(vars != nil && vars->t == CONS){
-		bind(A(vars), vals == nil ? nil : A(vals));
+	while(vars != nilo && vars->t == CONS){
+		bind(A(vars), vals == nilo ? nilo : A(vals));
 		vars = D(vars);
 		vals = cdr_(vals);
 	}
-	if(vars != nil && vars->t == SYM)
+	if(vars != nilo && vars->t == SYM)
 		bind(vars, vals);
 }
 
@@ -565,7 +628,7 @@ bindargs(vars, vals)
  * as an immediate lambda still works because each prog has its own frame.
  */
 struct pjmp {
-	jmp_buf j;
+	int *j;			/* a JBLEN buffer in prg's own frame */
 	struct pjmp *up;
 	O *tag, *val;
 };
@@ -576,11 +639,13 @@ prg(body)
 	O *body;
 {
 	struct pjmp p, *save;
+	int jb[JBLEN];
 	O *l;
 
 	p.up = pjs;
 	p.tag = 0;
-	p.val = nil;
+	p.val = nilo;
+	p.j = jb;
 	save = pjs;
 	pjs = &p;
 	l = body;
@@ -589,20 +654,20 @@ prg(body)
 			pjs = save;
 			return p.val;
 		}
-		for(l = body; l != nil; l = D(l))
+		for(l = body; l != nilo; l = D(l))
 			if(A(l) == p.tag)
 				break;
-		if(l == nil){
+		if(l == nilo){
 			pjs = save;
 			err("go: no such label", p.tag);
 		}
 		p.tag = 0;
 	}
-	for(; l != nil; l = D(l))
+	for(; l != nilo; l = D(l))
 		if(A(l)->t == CONS)
 			ev(A(l));
 	pjs = save;
-	return nil;
+	return nilo;
 }
 
 O *
@@ -626,21 +691,21 @@ apfn(fn, args, form)
 	if(k == lam)
 		bindargs(car_(D(fn)), args);
 	else if(k == nlam)
-		bindargs(car_(D(fn)), cons(cdr_(form), nil));
+		bindargs(car_(D(fn)), cons(cdr_(form), nilo));
 	else if(k == mac)
-		bindargs(car_(D(fn)), cons(form, nil));
+		bindargs(car_(D(fn)), cons(form, nilo));
 	else if(k == lex){
 		n = len(args);
 		if(argn_ + n >= 250)
 			err("lexpr overflow", (O *)0);
 		i = argn_;
 		ob = argbase_;
-		for(r = args; r != nil; r = D(r))
+		for(r = args; r != nilo; r = D(r))
 			argv_[argn_++] = A(r);
 		argbase_ = i;
-		bindargs(car_(D(fn)), cons(fix((long)n), nil));
-		r = nil;
-		for(; body != nil; body = D(body))
+		bindargs(car_(D(fn)), cons(fix((long)n), nilo));
+		r = nilo;
+		for(; body != nilo; body = D(body))
 			r = ev(A(body));
 		argn_ = i;
 		argbase_ = ob;
@@ -648,10 +713,10 @@ apfn(fn, args, form)
 		return r;
 	} else {
 		err("bad function type", k);
-		return nil;
+		return nilo;
 	}
-	r = nil;
-	for(; body != nil; body = D(body))
+	r = nilo;
+	for(; body != nilo; body = D(body))
 		r = ev(A(body));
 	unbind(b0);
 	return r;
@@ -664,7 +729,7 @@ ev(o)
 	O *f, *h;
 
 	if(o == 0)
-		return nil;
+		return nilo;
 	switch(o->t){
 	case FIX:
 	case STR:
@@ -686,14 +751,14 @@ ev(o)
 		f = h;
 	else {
 		err("bad function position", (O *)0);
-		return nil;
+		return nilo;
 	}
 	if(f->t == FSU)
 		return (*f->u.b.f)(o);
 	if(f->t == CONS && A(f) == mac)
-		return ev(apfn(f, nil, o));
+		return ev(apfn(f, nilo, o));
 	if(f->t == CONS && A(f) == nlam)
-		return apfn(f, nil, o);
+		return apfn(f, nilo, o);
 	return apfn(f, evlis(D(o)), o);
 }
 
@@ -711,7 +776,7 @@ ap(fn, args)
 
 /* ----------------------------------------------------------- primitives */
 
-O *arg1(a) O *a; { return a==nil ? nil : A(a); }
+O *arg1(a) O *a; { return a==nilo ? nilo : A(a); }
 O *arg2(a) O *a; { return car_(cdr_(a)); }
 O *arg3(a) O *a; { return car_(cdr_(cdr_(a))); }
 
@@ -728,21 +793,19 @@ O *
 bool_(x)
 	int x;
 {
-	return x ? tee : nil;
+	return x ? tee : nilo;
 }
 
 char *
 nameof(o)
 	O *o;
 {
-	static char b[64];
-
-	if(o == 0 || o == nil)
-		return o == nil ? "nil" : "";
+	if(o == 0 || o == nilo)
+		return o == nilo ? "nil" : "";
 	switch(o->t){
 	case SYM: return NM(o);
 	case STR: return o->u.str;
-	case FIX: sprintf(b, "%ld", o->u.i); return b;
+	case FIX: numstr(nmbuf, o->u.i); return nmbuf;
 	}
 	err("no print name", o);
 	return "";
@@ -752,7 +815,7 @@ static O *fcar(a) O *a; { return car_(arg1(a)); }
 static O *fcdr(a) O *a; { return cdr_(arg1(a)); }
 static O *fcons(a) O *a; { return cons(arg1(a), arg2(a)); }
 static O *flist(a) O *a; { return a; }
-static O *fnull(a) O *a; { return bool_(arg1(a) == nil); }
+static O *fnull(a) O *a; { return bool_(arg1(a) == nilo); }
 static O *feq(a) O *a; { return bool_(arg1(a) == arg2(a)); }
 
 eqp(x, y)
@@ -773,23 +836,23 @@ eqp(x, y)
 }
 
 static O *fequal(a) O *a; { return bool_(eqp(arg1(a), arg2(a))); }
-static O *fatom(a) O *a; { O *x; x=arg1(a); return bool_(x==nil||x->t!=CONS); }
+static O *fatom(a) O *a; { O *x; x=arg1(a); return bool_(x==nilo||x->t!=CONS); }
 /*
- * listp is true of nil as well as of a cons; consp and lisp are true of
+ * listp is true of nilo as well as of a cons; consp and lisp are true of
  * a cons only.  from msgs, july 1987: "(dtpr l) is the franzish (lisp l)
  * or (consp l)" -- so those were the brucelisp spellings, and dtpr was
  * the franz name being added for compatibility.  lib/franz.l defines
  * dtpr on top of these.
  */
-static O *flistp(a) O *a; { O *x; x=arg1(a); return bool_(x==nil||x->t==CONS); }
-static O *fconsp(a) O *a; { O *x; x=arg1(a); return bool_(x!=nil&&x->t==CONS); }
+static O *flistp(a) O *a; { O *x; x=arg1(a); return bool_(x==nilo||x->t==CONS); }
+static O *fconsp(a) O *a; { O *x; x=arg1(a); return bool_(x!=nilo&&x->t==CONS); }
 
 static O *ftype(a) O *a;
 {
 	O *x;
 
 	x = arg1(a);
-	if(x == nil)
+	if(x == nilo)
 		return intern("symbol");
 	switch(x->t){
 	case CONS: return intern("list");
@@ -801,8 +864,8 @@ static O *ftype(a) O *a;
 	return intern("binary");
 }
 
-static O *ffixp(a) O *a; { O *x; x=arg1(a); return bool_(x!=nil&&x->t==FIX); }
-static O *fstringp(a) O *a; { O *x; x=arg1(a); return bool_(x!=nil&&x->t==STR); }
+static O *ffixp(a) O *a; { O *x; x=arg1(a); return bool_(x!=nilo&&x->t==FIX); }
+static O *fstringp(a) O *a; { O *x; x=arg1(a); return bool_(x!=nilo&&x->t==STR); }
 static O *frplaca(a) O *a; { O *x; x=arg1(a); A(x)=arg2(a); return x; }
 static O *frplacd(a) O *a; { O *x; x=arg1(a); D(x)=arg2(a); return x; }
 static O *flength(a) O *a; { return fix((long)len(arg1(a))); }
@@ -814,7 +877,7 @@ static O *fnth(a) O *a;
 
 	n = ival(arg1(a));
 	l = arg2(a);
-	while(n-- > 0 && l != nil)
+	while(n-- > 0 && l != nilo)
 		l = cdr_(l);
 	return car_(l);
 }
@@ -826,7 +889,7 @@ static O *fnthcdr(a) O *a;
 
 	n = ival(arg1(a));
 	l = arg2(a);
-	while(n-- > 0 && l != nil)
+	while(n-- > 0 && l != nilo)
 		l = cdr_(l);
 	return l;
 }
@@ -836,10 +899,10 @@ static O *fmemq(a) O *a;
 	O *x, *l;
 
 	x = arg1(a);
-	for(l = arg2(a); l != nil; l = cdr_(l))
+	for(l = arg2(a); l != nilo; l = cdr_(l))
 		if(A(l) == x)
 			return l;
-	return nil;
+	return nilo;
 }
 
 static O *fmember(a) O *a;
@@ -847,10 +910,10 @@ static O *fmember(a) O *a;
 	O *x, *l;
 
 	x = arg1(a);
-	for(l = arg2(a); l != nil; l = cdr_(l))
+	for(l = arg2(a); l != nilo; l = cdr_(l))
 		if(eqp(A(l), x))
 			return l;
-	return nil;
+	return nilo;
 }
 
 static O *fassoc(a) O *a;
@@ -858,17 +921,17 @@ static O *fassoc(a) O *a;
 	O *x, *l;
 
 	x = arg1(a);
-	for(l = arg2(a); l != nil; l = cdr_(l))
+	for(l = arg2(a); l != nilo; l = cdr_(l))
 		if(A(l)->t == CONS && eqp(A(A(l)), x))
 			return A(l);
-	return nil;
+	return nilo;
 }
 
 O *
 copylist(l)
 	O *l;
 {
-	if(l == nil || l->t != CONS)
+	if(l == nilo || l->t != CONS)
 		return l;
 	return cons(A(l), copylist(D(l)));
 }
@@ -877,15 +940,15 @@ static O *fappend(a) O *a;
 {
 	O *r, *l, *p;
 
-	if(a == nil)
-		return nil;
-	if(D(a) == nil)
+	if(a == nilo)
+		return nilo;
+	if(D(a) == nilo)
 		return A(a);
 	r = copylist(A(a));
 	l = fappend(D(a));
-	if(r == nil)
+	if(r == nilo)
 		return l;
-	for(p = r; D(p) != nil; p = D(p))
+	for(p = r; D(p) != nilo; p = D(p))
 		;
 	D(p) = l;
 	return r;
@@ -895,16 +958,16 @@ static O *fnconc(a) O *a;
 {
 	O *r, *l, *p;
 
-	r = nil;
-	for(; a != nil; a = D(a)){
+	r = nilo;
+	for(; a != nilo; a = D(a)){
 		l = A(a);
-		if(l == nil)
+		if(l == nilo)
 			continue;
-		if(r == nil){
+		if(r == nilo){
 			r = l;
 			continue;
 		}
-		for(p = r; D(p) != nil && D(p)->t == CONS; p = D(p))
+		for(p = r; D(p) != nilo && D(p)->t == CONS; p = D(p))
 			;
 		D(p) = l;
 	}
@@ -915,8 +978,8 @@ static O *freverse(a) O *a;
 {
 	O *r, *l;
 
-	r = nil;
-	for(l = arg1(a); l != nil; l = cdr_(l))
+	r = nilo;
+	for(l = arg1(a); l != nilo; l = cdr_(l))
 		r = cons(A(l), r);
 	return r;
 }
@@ -926,10 +989,10 @@ static O *fmapcar(a) O *a;
 	O *f, *l, *hd, *tl, *o;
 
 	f = arg1(a);
-	hd = nil;
+	hd = nilo;
 	tl = 0;
-	for(l = arg2(a); l != nil; l = cdr_(l)){
-		o = cons(ap(f, cons(A(l), nil)), nil);
+	for(l = arg2(a); l != nilo; l = cdr_(l)){
+		o = cons(ap(f, cons(A(l), nilo)), nilo);
 		if(tl)
 			D(tl) = o;
 		else
@@ -944,9 +1007,9 @@ static O *fmapc(a) O *a;
 	O *f, *l;
 
 	f = arg1(a);
-	for(l = arg2(a); l != nil; l = cdr_(l))
-		ap(f, cons(l, nil));
-	return nil;
+	for(l = arg2(a); l != nilo; l = cdr_(l))
+		ap(f, cons(l, nilo));
+	return nilo;
 }
 
 static O *fapply(a) O *a; { return ap(arg1(a), arg2(a)); }
@@ -959,11 +1022,11 @@ static O *fget(a) O *a;
 	s = arg1(a);
 	i = arg2(a);
 	if(s == 0 || s->t != SYM)
-		return nil;
-	for(p = PL(s); p && p != nil; p = D(D(p)))
+		return nilo;
+	for(p = PL(s); p && p != nilo; p = D(D(p)))
 		if(A(p) == i)
 			return A(D(p));
-	return nil;
+	return nilo;
 }
 
 static O *fputprop(a) O *a;
@@ -975,12 +1038,12 @@ static O *fputprop(a) O *a;
 	i = arg3(a);
 	if(s->t != SYM)
 		err("putprop on non-symbol", s);
-	for(p = PL(s); p && p != nil; p = D(D(p)))
+	for(p = PL(s); p && p != nilo; p = D(D(p)))
 		if(A(p) == i){
 			A(D(p)) = v;
 			return v;
 		}
-	PL(s) = cons(i, cons(v, PL(s) ? PL(s) : nil));
+	PL(s) = cons(i, cons(v, PL(s) ? PL(s) : nilo));
 	return v;
 }
 
@@ -991,9 +1054,9 @@ static O *fremprop(a) O *a;
 	s = arg1(a);
 	i = arg2(a);
 	if(s->t != SYM)
-		return nil;
+		return nilo;
 	q = 0;
-	for(p = PL(s); p && p != nil; p = D(D(p))){
+	for(p = PL(s); p && p != nilo; p = D(D(p))){
 		if(A(p) == i){
 			if(q)
 				D(D(q)) = D(D(p));
@@ -1003,11 +1066,11 @@ static O *fremprop(a) O *a;
 		}
 		q = p;
 	}
-	return nil;
+	return nilo;
 }
 
-static O *fplist(a) O *a; { O *s; s=arg1(a); return s->t==SYM&&PL(s)?PL(s):nil; }
-static O *fgetd(a) O *a; { O *s; s=arg1(a); return s->t==SYM&&FN(s)?FN(s):nil; }
+static O *fplist(a) O *a; { O *s; s=arg1(a); return s->t==SYM&&PL(s)?PL(s):nilo; }
+static O *fgetd(a) O *a; { O *s; s=arg1(a); return s->t==SYM&&FN(s)?FN(s):nilo; }
 static O *fputd(a) O *a; { O *s; s=arg1(a); FN(s)=arg2(a); return arg2(a); }
 static O *fboundp(a) O *a; { O *s; s=arg1(a); return bool_(s->t==SYM&&VL(s)!=0); }
 
@@ -1026,9 +1089,17 @@ static int gsn;
 
 static O *fgensym(a) O *a;
 {
-	char b[32];
+	char b[8];
+	int n, i;
 
-	sprintf(b, "g%05d", gsn++);
+	b[0] = 'g';
+	n = gsn;
+	gsn = gsn + 1;
+	for(i = 5; i > 0; i--){
+		b[i] = '0' + n%10;
+		n = n/10;
+	}
+	b[6] = 0;
 	return intern(b);
 }
 
@@ -1037,7 +1108,7 @@ static O *fconcat(a) O *a;
 	char b[2048];
 
 	b[0] = 0;
-	for(; a != nil; a = D(a))
+	for(; a != nilo; a = D(a))
 		strncat(b, nameof(A(a)), 2000);
 	return intern(b);
 }
@@ -1048,10 +1119,10 @@ static O *fimplode(a) O *a;
 	O *l;
 
 	b[0] = 0;
-	for(l = arg1(a); l != nil; l = cdr_(l))
+	for(l = arg1(a); l != nilo; l = cdr_(l))
 		strncat(b, nameof(A(l)), 2000);
 	if(b[0] == 0)
-		return nil;
+		return nilo;
 	return intern(b);
 }
 
@@ -1060,12 +1131,12 @@ static O *fexplode(a) O *a;
 	char *p, b[2];
 	O *hd, *tl, *o;
 
-	hd = nil;
+	hd = nilo;
 	tl = 0;
 	b[1] = 0;
 	for(p = nameof(arg1(a)); *p; p++){
 		b[0] = *p;
-		o = cons(intern(b), nil);
+		o = cons(intern(b), nilo);
 		if(tl)
 			D(tl) = o;
 		else
@@ -1094,7 +1165,7 @@ static O *fsubstring(a) O *a;
 
 	s = nameof(arg1(a));
 	i = ival(arg2(a));
-	n = D(D(a)) != nil ? ival(arg3(a)) : (long)strlen(s);
+	n = D(D(a)) != nilo ? ival(arg3(a)) : (long)strlen(s);
 	if(i < 1)
 		i = 1;
 	if(i > (long)strlen(s) || n <= 0)
@@ -1112,7 +1183,7 @@ static O *fsubstring(a) O *a;
  * type.l keys its distinguished type tree on it.  nothing moves here --
  * there is no collector -- so the order holds for the life of the run.
  */
-static O *fmaknum(a) O *a; { O *x; x=arg1(a); return fix(x==nil?0L:(long)x); }
+static O *fmaknum(a) O *a; { O *x; x=arg1(a); return fix(x==nilo?0L:(long)x); }
 
 static O *fadd1(a) O *a; { return fix(ival(arg1(a)) + 1); }
 static O *fsub1(a) O *a; { return fix(ival(arg1(a)) - 1); }
@@ -1122,7 +1193,7 @@ static O *fsum(a) O *a;
 {
 	long v;
 
-	for(v = 0; a != nil; a = D(a))
+	for(v = 0; a != nilo; a = D(a))
 		v += ival(A(a));
 	return fix(v);
 }
@@ -1132,7 +1203,7 @@ static O *fdiff(a) O *a;
 	long v;
 
 	v = ival(arg1(a));
-	for(a = D(a); a != nil; a = D(a))
+	for(a = D(a); a != nilo; a = D(a))
 		v -= ival(A(a));
 	return fix(v);
 }
@@ -1141,7 +1212,7 @@ static O *ftimes(a) O *a;
 {
 	long v;
 
-	for(v = 1; a != nil; a = D(a))
+	for(v = 1; a != nilo; a = D(a))
 		v *= ival(A(a));
 	return fix(v);
 }
@@ -1151,7 +1222,7 @@ static O *fquotient(a) O *a;
 	long v, d;
 
 	v = ival(arg1(a));
-	for(a = D(a); a != nil; a = D(a)){
+	for(a = D(a); a != nilo; a = D(a)){
 		if((d = ival(A(a))) == 0)
 			err("division by zero", (O *)0);
 		v /= d;
@@ -1173,7 +1244,7 @@ static O *fmax(a) O *a;
 	long v, x;
 
 	v = ival(arg1(a));
-	for(a = D(a); a != nil; a = D(a))
+	for(a = D(a); a != nilo; a = D(a))
 		if((x = ival(A(a))) > v)
 			v = x;
 	return fix(v);
@@ -1184,7 +1255,7 @@ static O *fmin(a) O *a;
 	long v, x;
 
 	v = ival(arg1(a));
-	for(a = D(a); a != nil; a = D(a))
+	for(a = D(a); a != nilo; a = D(a))
 		if((x = ival(A(a))) < v)
 			v = x;
 	return fix(v);
@@ -1192,7 +1263,7 @@ static O *fmin(a) O *a;
 
 static O *flessp(a) O *a; { return bool_(ival(arg1(a)) < ival(arg2(a))); }
 static O *fgreaterp(a) O *a; { return bool_(ival(arg1(a)) > ival(arg2(a))); }
-static O *fzerop(a) O *a; { O *x; x=arg1(a); return bool_(x!=nil&&x->t==FIX&&x->u.i==0); }
+static O *fzerop(a) O *a; { O *x; x=arg1(a); return bool_(x!=nilo&&x->t==FIX&&x->u.i==0); }
 
 static O *flsh(a) O *a;
 {
@@ -1214,7 +1285,7 @@ static O *fboole(a) O *a;
 
 	k = ival(arg1(a));
 	r = ival(arg2(a));
-	for(a = D(D(a)); a != nil; a = D(a)){
+	for(a = D(D(a)); a != nilo; a = D(a)){
 		y = ival(A(a));
 		if(k == 1)
 			r &= y;
@@ -1233,7 +1304,7 @@ static O *fprinc(a) O *a;
 	FILE *sv;
 
 	sv = op;
-	if(arg2(a) != nil && arg2(a)->t == PRT)
+	if(arg2(a) != nilo && arg2(a)->t == PRT)
 		op = arg2(a)->u.fp;
 	pr(arg1(a), 0);
 	op = sv;
@@ -1245,23 +1316,23 @@ static O *fprint(a) O *a;
 	FILE *sv;
 
 	sv = op;
-	if(arg2(a) != nil && arg2(a)->t == PRT)
+	if(arg2(a) != nilo && arg2(a)->t == PRT)
 		op = arg2(a)->u.fp;
 	pr(arg1(a), 1);
 	op = sv;
 	return arg1(a);
 }
 
-static O *fterpr(a) O *a; { putc('\n', op); return nil; }
+static O *fterpr(a) O *a; { putc('\n', op); return nilo; }
 
 static O *ffileopen(a) O *a;
 {
 	FILE *f;
 	O *o;
 
-	f = fopen(nameof(arg1(a)), arg2(a)==nil ? "r" : nameof(arg2(a)));
+	f = fopen(nameof(arg1(a)), arg2(a)==nilo ? "r" : nameof(arg2(a)));
 	if(f == 0)
-		return nil;
+		return nilo;
 	o = mk(PRT);
 	o->u.fp = f;
 	return o;
@@ -1272,11 +1343,11 @@ static O *fclose_(a) O *a;
 	O *p;
 
 	p = arg1(a);
-	if(p != nil && p->t == PRT && p->u.fp){
+	if(p != nilo && p->t == PRT && p->u.fp){
 		fclose(p->u.fp);
 		p->u.fp = 0;
 	}
-	return nil;
+	return nilo;
 }
 
 static O *ffilestat(a) O *a;
@@ -1284,7 +1355,7 @@ static O *ffilestat(a) O *a;
 	FILE *f;
 
 	if((f = fopen(nameof(arg1(a)), "r")) == 0)
-		return nil;
+		return nilo;
 	fclose(f);
 	return tee;
 }
@@ -1295,10 +1366,10 @@ static O *fread_(a) O *a;
 	int sp;
 	O *r, *eofv;
 
-	eofv = D(a) != nil ? arg2(a) : eofo;
+	eofv = D(a) != nilo ? arg2(a) : eofo;
 	sv = ip;
 	sp = pback;
-	if(arg1(a) != nil && arg1(a)->t == PRT)
+	if(arg1(a) != nilo && arg1(a)->t == PRT)
 		ip = arg1(a)->u.fp;
 	pback = -2;
 	r = rd();
@@ -1313,9 +1384,9 @@ static O *freadc(a) O *a;
 	int c;
 	char b[2];
 
-	f = arg1(a)!=nil && arg1(a)->t==PRT ? arg1(a)->u.fp : stdin;
+	f = arg1(a)!=nilo && arg1(a)->t==PRT ? arg1(a)->u.fp : stdin;
 	if(f == 0 || (c = getc(f)) == EOF)
-		return D(a) != nil ? arg2(a) : eofo;
+		return D(a) != nilo ? arg2(a) : eofo;
 	b[0] = c;
 	b[1] = 0;
 	return intern(b);
@@ -1333,8 +1404,8 @@ static O *farg(a) O *a;
 
 static O *fexit(a) O *a;
 {
-	exit(a == nil ? 0 : (int)ival(arg1(a)));
-	return nil;
+	exit(a == nilo ? 0 : (int)ival(arg1(a)));
+	return nilo;
 }
 
 static O *fload(a) O *a; { return loadf(nameof(arg1(a))); }
@@ -1347,16 +1418,16 @@ static O *scond(f) O *f;
 {
 	O *cl, *r, *b;
 
-	for(cl = cdr_(f); cl != nil; cl = D(cl)){
+	for(cl = cdr_(f); cl != nilo; cl = D(cl)){
 		b = A(cl);
 		r = ev(car_(b));
-		if(r != nil){
-			for(b = cdr_(b); b != nil; b = D(b))
+		if(r != nilo){
+			for(b = cdr_(b); b != nilo; b = D(b))
 				r = ev(A(b));
 			return r;
 		}
 	}
-	return nil;
+	return nilo;
 }
 
 static O *sand(f) O *f;
@@ -1364,9 +1435,9 @@ static O *sand(f) O *f;
 	O *r;
 
 	r = tee;
-	for(f = cdr_(f); f != nil; f = D(f))
-		if((r = ev(A(f))) == nil)
-			return nil;
+	for(f = cdr_(f); f != nilo; f = D(f))
+		if((r = ev(A(f))) == nilo)
+			return nilo;
 	return r;
 }
 
@@ -1374,20 +1445,20 @@ static O *sor(f) O *f;
 {
 	O *r;
 
-	for(f = cdr_(f); f != nil; f = D(f))
-		if((r = ev(A(f))) != nil)
+	for(f = cdr_(f); f != nilo; f = D(f))
+		if((r = ev(A(f))) != nilo)
 			return r;
-	return nil;
+	return nilo;
 }
 
-static O *fnot(a) O *a; { return bool_(arg1(a) == nil); }
+static O *fnot(a) O *a; { return bool_(arg1(a) == nilo); }
 
 static O *ssetq(f) O *f;
 {
 	O *s, *v;
 
-	v = nil;
-	for(f = cdr_(f); f != nil; f = D(D(f))){
+	v = nilo;
+	for(f = cdr_(f); f != nilo; f = D(D(f))){
 		s = A(f);
 		if(s->t != SYM)
 			err("setq of non-symbol", s);
@@ -1414,8 +1485,8 @@ static O *sprog(f) O *f;
 	int b0;
 
 	b0 = bsp;
-	for(v = car_(cdr_(f)); v != nil; v = cdr_(v))
-		bind(A(v), nil);
+	for(v = car_(cdr_(f)); v != nilo; v = cdr_(v))
+		bind(A(v), nilo);
 	v = prg(cdr_(cdr_(f)));
 	unbind(b0);
 	return v;
@@ -1427,7 +1498,7 @@ static O *sgo(f) O *f;
 		err("go outside prog", (O *)0);
 	pjs->tag = car_(cdr_(f));
 	longjmp(pjs->j, 1);
-	return nil;
+	return nilo;
 }
 
 static O *sreturn(f) O *f;
@@ -1440,13 +1511,13 @@ static O *sreturn(f) O *f;
 	pjs->tag = 0;
 	pjs->val = v;
 	longjmp(pjs->j, 1);
-	return nil;
+	return nilo;
 }
 
 static O *serrset(f) O *f;
 {
-	jmp_buf here;
-	jmp_buf *sv;
+	int here[JBLEN];
+	int *sv;
 	struct pjmp *pv;
 	O *r;
 	int b0, quiet;
@@ -1454,22 +1525,22 @@ static O *serrset(f) O *f;
 	sv = ejmp;
 	pv = pjs;
 	b0 = bsp;
-	quiet = D(D(f)) != nil && car_(cdr_(cdr_(f))) == nil;
-	ejmp = &here;
+	quiet = D(D(f)) != nilo && car_(cdr_(cdr_(f))) == nilo;
+	ejmp = here;
 	if(setjmp(here)){
 		ejmp = sv;
 		pjs = pv;
 		unbind(b0);
 		if(!quiet)
-			fprintf(stderr, "bl: %s\n", errbuf);
-		return nil;
+			diag(errbuf);
+		return nilo;
 	}
 	r = ev(car_(cdr_(f)));
 	ejmp = sv;
-	return cons(r, nil);
+	return cons(r, nilo);
 }
 
-static O *serr(f) O *f; { err("err", (O *)0); return nil; }
+static O *serr(f) O *f; { err("err", (O *)0); return nilo; }
 
 /*
  * progv.  from bl0, july 1987:
@@ -1490,12 +1561,12 @@ static O *sprogv(f) O *f;
 	b0 = bsp;
 	vars = ev(car_(cdr_(f)));
 	vals = ev(car_(cdr_(cdr_(f))));
-	for(; vars != nil; vars = cdr_(vars)){
-		bind(A(vars), vals == nil ? nil : A(vals));
+	for(; vars != nilo; vars = cdr_(vars)){
+		bind(A(vars), vals == nilo ? nilo : A(vals));
 		vals = cdr_(vals);
 	}
-	r = nil;
-	for(f = cdr_(cdr_(cdr_(f))); f != nil; f = D(f))
+	r = nilo;
+	for(f = cdr_(cdr_(cdr_(f))); f != nilo; f = D(f))
 		r = ev(A(f));
 	unbind(b0);
 	return r;
@@ -1547,58 +1618,64 @@ defsub(nm, f, t)
 	FN(s) = o;
 }
 
-struct fe { char *nm; O *(*f)(); };
+/*
+ * the builtin tables.  member names carry a fe prefix because members
+ * live in one global namespace in this compiler, exactly as they did
+ * in v7 c -- which is why old unix structs spell their members
+ * st_mode and st_size rather than mode and size.
+ */
+struct fe { char *fenm; O *(*fef)(); };
 
 struct fe subs[] = {
-	"car", fcar, "cdr", fcdr, "cons", fcons, "list", flist,
-	"null", fnull, "not", fnot, "eq", feq, "equal", fequal,
-	"atom", fatom, "listp", flistp, "consp", fconsp, "lisp", fconsp,
-	"type", ftype,
-	"fixp", ffixp, "stringp", fstringp,
-	"rplaca", frplaca, "rplacd", frplacd, "length", flength,
-	"nth", fnth, "nthcdr", fnthcdr, "memq", fmemq, "member", fmember,
-	"assoc", fassoc, "append", fappend, "nconc", fnconc,
-	"reverse", freverse, "mapcar", fmapcar, "mapc", fmapc, "map", fmapc,
-	"apply", fapply, "eval", fevl,
-	"get", fget, "putprop", fputprop, "remprop", fremprop,
-	"plist", fplist, "getd", fgetd, "putd", fputd, "boundp", fboundp,
-	"set", fset, "gensym", fgensym,
-	"concat", fconcat, "uconcat", fconcat,
-	"implode", fimplode, "explode", fexplode, "get_pname", fgetpname,
-	"ascii", fascii, "substring", fsubstring, "maknum", fmaknum,
-	"add1", fadd1, "1+", fadd1, "sub1", fsub1, "1-", fsub1,
-	"minus", fminus, "sum", fsum, "add", fsum, "plus", fsum,
-	"diff", fdiff, "difference", fdiff,
-	"times", ftimes, "product", ftimes,
-	"quotient", fquotient, "mod", fmod, "remainder", fmod,
-	"max", fmax, "min", fmin, "lessp", flessp, "greaterp", fgreaterp,
-	"zerop", fzerop, "lsh", flsh, "boole", fboole,
-	"princ", fprinc, "patom", fprinc, "print", fprint,
-	"terpr", fterpr, "terpri", fterpr,
-	"fileopen", ffileopen, "close", fclose_, "filestat", ffilestat,
-	"read", fread_, "readc", freadc, "arg", farg, "exit", fexit,
-	"load", fload,
-	"caar", fcaar, "cadr", fcadr, "cdar", fcdar, "cddr", fcddr,
-	"caddr", fcaddr, "cdddr", fcdddr, "cddar", fcddar, "cadar", fcadar,
-	"caadr", fcaadr, "cdadr", fcdadr, "caddar", fcaddar,
-	"cadddr", fcadddr, "cddddr", fcddddr,
-	0, 0
+	{"car", fcar}, {"cdr", fcdr}, {"cons", fcons},
+	{"list", flist}, {"null", fnull}, {"not", fnot},
+	{"eq", feq}, {"equal", fequal}, {"atom", fatom},
+	{"listp", flistp}, {"consp", fconsp}, {"lisp", fconsp},
+	{"type", ftype}, {"fixp", ffixp}, {"stringp", fstringp},
+	{"rplaca", frplaca}, {"rplacd", frplacd}, {"length", flength},
+	{"nth", fnth}, {"nthcdr", fnthcdr}, {"memq", fmemq},
+	{"member", fmember}, {"assoc", fassoc}, {"append", fappend},
+	{"nconc", fnconc}, {"reverse", freverse}, {"mapcar", fmapcar},
+	{"mapc", fmapc}, {"map", fmapc}, {"apply", fapply},
+	{"eval", fevl}, {"get", fget}, {"putprop", fputprop},
+	{"remprop", fremprop}, {"plist", fplist}, {"getd", fgetd},
+	{"putd", fputd}, {"boundp", fboundp}, {"set", fset},
+	{"gensym", fgensym}, {"concat", fconcat}, {"uconcat", fconcat},
+	{"implode", fimplode}, {"explode", fexplode}, {"get_pname", fgetpname},
+	{"ascii", fascii}, {"substring", fsubstring}, {"maknum", fmaknum},
+	{"add1", fadd1}, {"1+", fadd1}, {"sub1", fsub1},
+	{"1-", fsub1}, {"minus", fminus}, {"sum", fsum},
+	{"add", fsum}, {"plus", fsum}, {"diff", fdiff},
+	{"difference", fdiff}, {"times", ftimes}, {"product", ftimes},
+	{"quotient", fquotient}, {"mod", fmod}, {"remainder", fmod},
+	{"max", fmax}, {"min", fmin}, {"lessp", flessp},
+	{"greaterp", fgreaterp}, {"zerop", fzerop}, {"lsh", flsh},
+	{"boole", fboole}, {"princ", fprinc}, {"patom", fprinc},
+	{"print", fprint}, {"terpr", fterpr}, {"terpri", fterpr},
+	{"fileopen", ffileopen}, {"close", fclose_}, {"filestat", ffilestat},
+	{"read", fread_}, {"readc", freadc}, {"arg", farg},
+	{"exit", fexit}, {"load", fload}, {"caar", fcaar},
+	{"cadr", fcadr}, {"cdar", fcdar}, {"cddr", fcddr},
+	{"caddr", fcaddr}, {"cdddr", fcdddr}, {"cddar", fcddar},
+	{"cadar", fcadar}, {"caadr", fcaadr}, {"cdadr", fcdadr},
+	{"caddar", fcaddar}, {"cadddr", fcadddr}, {"cddddr", fcddddr},
+	{0, 0}
 };
 
 struct fe fsubs[] = {
-	"quote", squote, "cond", scond, "and", sand, "or", sor,
-	"setq", ssetq, "def", sdef, "prog", sprog, "go", sgo,
-	"return", sreturn, "errset", serrset, "err", serr,
-	"trace", strace, "untrace", strace, "progv", sprogv,
-	0, 0
+	{"quote", squote}, {"cond", scond}, {"and", sand},
+	{"or", sor}, {"setq", ssetq}, {"def", sdef},
+	{"prog", sprog}, {"go", sgo}, {"return", sreturn},
+	{"errset", serrset}, {"err", serr}, {"trace", strace},
+	{"untrace", strace}, {"progv", sprogv}, {0, 0}
 };
 
 init()
 {
 	int i;
 
-	nil = intern("nil");
-	VL(nil) = nil;
+	nilo = intern("nil");
+	VL(nilo) = nilo;
 	tee = intern("t");
 	VL(tee) = tee;
 	lam = intern("lambda");
@@ -1608,10 +1685,10 @@ init()
 	quot = intern("quote");
 	dot = intern("$dot$");
 	eofo = intern("$eof$");
-	for(i = 0; subs[i].nm; i++)
-		defsub(subs[i].nm, subs[i].f, SUB);
-	for(i = 0; fsubs[i].nm; i++)
-		defsub(fsubs[i].nm, fsubs[i].f, FSU);
+	for(i = 0; subs[i].fenm; i++)
+		defsub(subs[i].fenm, subs[i].fef, SUB);
+	for(i = 0; fsubs[i].fenm; i++)
+		defsub(fsubs[i].fenm, fsubs[i].fef, FSU);
 }
 
 O *
@@ -1624,11 +1701,13 @@ loadf(nm)
 	char b[512];
 
 	if((f = fopen(nm, "r")) == 0){
-		sprintf(b, "%.400s.l", nm);
+		b[0] = 0;
+		strncat(b, nm, 400);
+		strcat(b, ".l");
 		f = fopen(b, "r");
 	}
 	if(f == 0)
-		return nil;
+		return nilo;
 	sv = ip;
 	sp = pback;
 	ip = f;
@@ -1649,7 +1728,6 @@ main(argc, argv)
 	int argc;
 	char **argv;
 {
-	static jmp_buf top;
 	O *o;
 	int i;
 
@@ -1657,14 +1735,17 @@ main(argc, argv)
 	ip = stdin;
 	init();
 	for(i = 1; i < argc; i++)
-		if(loadf(argv[i]) == nil)
-			fprintf(stderr, "bl: cannot load %s\n", argv[i]);
+		if(loadf(argv[i]) == nilo){
+			fputs("bl: cannot load ", stderr);
+			fputs(argv[i], stderr);
+			putc('\n', stderr);
+		}
 	ip = stdin;
 	pback = -2;
 	for(;;){
-		ejmp = &top;
-		if(setjmp(top))
-			fprintf(stderr, "bl: %s\n", errbuf);
+		ejmp = topjb;
+		if(setjmp(topjb))
+			diag(errbuf);
 		for(;;){
 			o = rd();
 			if(o == eofo)

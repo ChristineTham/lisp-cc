@@ -1,0 +1,58 @@
+#!/bin/sh
+# cc -- a Unix v7 flavoured driver for the 1987 Tiny C compiler.
+#
+#	bin/cc [-S] [-o out] file.c [more.s ...]
+#
+# Pipeline, leaning on the system toolchain everywhere below assembly:
+#
+#	system cpp  ->  Lisp compiler (brucelisp by default)  ->  system as/ld
+#
+# TCLISP overrides the Lisp host: TCLISP=interp/src/pc-lisp bin/cc ...
+# The preprocessor gets -nostdinc -Iinclude, so only this repository's
+# headers are visible -- system headers are ANSI and no K&R compiler
+# can read them. -D__TINYC__ lets the shared headers tell the two
+# compilers apart.
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+LISP=${TCLISP:-$ROOT/brucelisp/bl}
+
+out=
+sflag=
+src=
+extra=
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-o) out=$2; shift 2 ;;
+	-S) sflag=1; shift ;;
+	*.c) src=$1; shift ;;
+	*.s) extra="$extra $1"; shift ;;
+	*) echo "cc: unknown argument: $1" >&2; exit 2 ;;
+	esac
+done
+[ -n "$src" ] || { echo "usage: cc [-S] [-o out] file.c [more.s ...]" >&2; exit 2; }
+
+base=$(basename "$src" .c)
+work=${TMPDIR:-/tmp}/tcc.$$
+mkdir -p "$work" || exit 1
+trap 'rm -rf "$work"' 0
+
+# 1. preprocess (system cpp; line markers keep diagnostics pointing home)
+cc -E -nostdinc "-I$ROOT/include" -D__TINYC__ "$src" > "$work/$base.i" || exit 1
+
+# 2. compile (the Lisp compiler; must run from the repository root so
+#    the loads resolve)
+(cd "$ROOT" && printf '(load "lib/franz.l")(load (quote fst))(load (quote framework/asm))\n(c:compile "%s" "%s")\n' \
+	"$work/$base.i" "$work/$base.s" | "$LISP") > "$work/$base.log" 2>&1
+
+if [ ! -s "$work/$base.s" ]; then
+	grep -vE 'skipping missing|^cfasl|^PC-LISP|^-->|^	*$|^ *t$' "$work/$base.log" >&2
+	exit 1
+fi
+
+# 3. assemble and link (system toolchain)
+if [ -n "$sflag" ]; then
+	cp "$work/$base.s" "${out:-$base.s}"
+	exit 0
+fi
+exec cc "$work/$base.s" $extra -o "${out:-a.out}"
