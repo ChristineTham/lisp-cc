@@ -1,0 +1,268 @@
+# Porting notes
+
+How the 1987 Franz Lisp sources were made to run again, what had to be
+supplied, and what still cannot work.
+
+The short version: everything needed to *run* the 1987 sources lives in
+[`lib/franz.l`](lib/franz.l), one added C builtin, and the reconstructions in
+[`framework/`](framework/). The sources themselves were then edited only to
+fix genuine defects — see [Bugs fixed](#bugs-fixed-in-the-1987-sources).
+
+---
+
+## Approach
+
+Rather than translate the compiler to a modern Lisp, the *interpreter* was
+brought to the compiler. [`interp/`](interp/) vendors **PC-LISP**, a Franz
+Lisp dialect that builds on current Linux, macOS and Windows —
+see [`interp/PROVENANCE.md`](interp/PROVENANCE.md) for why that choice and
+not the original Franz Lisp Opus 38.
+
+Nothing was rewritten to suit the new host: the only edits to 1987 files are
+bug fixes, each commented at the site, plus one backquote that PC-LISP's
+reader cannot parse.
+
+## What PC-LISP already provides
+
+These were verified by probing the interpreter, not assumed. The ones that
+would have been fatal if missing:
+
+| Requirement | Status | Why it matters |
+|---|---|---|
+| Dynamic scoping | works | `c:declare` reads `c:where`, bound by its caller `c:decl` ([decl.l:116](decl.l:116)). Pervasive — `aggtype`, `c:args`, `c:offset`, `lev`/`maxl`/`syms` in [mkrexpr.l](mkrexpr.l) all rely on it |
+| `\|vertical bar\|` symbols | works | `\|+=\|`, `\|c:[sem\|`, the whole operator vocabulary |
+| Symbol property lists | works | The symbol table *is* the symbol; `putprop`/`get` carry every declaration |
+| `prog` / `go` / `return` | works | Every parser is written in this style |
+| `(macro (form) ...)` | works | Macro receives the whole call form, Franz convention |
+| `concat` building symbols | works | `(concat 'c: aggtype 'elab)` → `c:structelab` |
+
+Two properties of PC-LISP remove problems that a Common Lisp port would
+have had to solve:
+
+- **No package system.** In Common Lisp `c:decl` reads as package `C`,
+  external symbol `DECL`, and `'c:` — used as a value at
+  [decl.l:279](decl.l:279) and [decl.l:320](decl.l:320) — is a read error.
+  Here `c:` is an ordinary symbol character and all ~120 names read as
+  written.
+- **Case is preserved.** `(concat "array-of-" 3)` at
+  [decl.l:196](decl.l:196) and `(concat 'array-of- 3)` at
+  [type.l:50](type.l:50) produce the *same* symbol. Under Common Lisp's
+  upcasing reader they would not, and the two files would silently disagree
+  about the identity of array types.
+
+## What had to be supplied
+
+Everything below is a genuine Franz Lisp primitive that PC-LISP omits,
+reinstated in [`lib/franz.l`](lib/franz.l). Nothing here is new invention.
+
+| Missing | Supplied as | Notes |
+|---|---|---|
+| `do` | macro | The Franz/MacLisp iteration form. Used 28 times across these sources |
+| `progn` | macro | Load-bearing: [mkrexpr.l:59](mkrexpr.l:59) returns `(progn (def expr ...) ...)` for `eval` |
+| `dtpr` | function | "Dotted pair". Distinct from PC-LISP's `listp`, which is also true of `nil` |
+| `ncons` | function | `(cons x nil)` |
+| `symbolp` | function | PC-LISP has `type` but no `symbolp` |
+| `terpr` / `terpri` | function | Neither spelling exists |
+| `defprop` | nlambda | Non-evaluating `putprop`; provided for completeness |
+| `maknum` | **C builtin** | See below |
+| `load` | function | See below |
+
+The `c[ad]+r` family (`caar`, `cadddr`, `cddar` …) *is* present — it is
+handled dynamically by `iscadar()` rather than registered as individual
+builtins, so it does not show up in a `getd` probe.
+
+### `do`
+
+Two subtleties, both exercised by the test suite:
+
+- **Parallel binding.** Inits are evaluated before any variable is bound.
+  Obtained by expanding to an immediate lambda application, since arguments
+  are evaluated before binding.
+- **Parallel stepping.** A step form must see the *previous* value of every
+  other loop variable. [decl.l:189](decl.l:189) depends on this:
+
+  ```lisp
+  (do ((x b (c:findtype z x)) (y m) (z (car m) (car y))) ...)
+  ```
+
+  where `x`'s step reads `z` and `z`'s step reads `y`. Implemented with a
+  second lambda over gensym temporaries. The `do-parallel-step` test asserts
+  a swap returns `(2 1)`; sequential stepping yields `(2 2)`.
+
+### `maknum`
+
+Added as a C builtin rather than shimmed, because it returns an object's
+machine address and cannot be written in Lisp. See
+[`interp/PROVENANCE.md`](interp/PROVENANCE.md) for the implementation and
+the GC-stability argument.
+
+### `load`
+
+PC-LISP's built-in `load` already retries a `.l` suffix, so `(load 'decl)`
+would find `decl.l` unaided. It was replaced for a different reason: **a
+load of a missing file raises an error, which aborts the rest of the
+enclosing file.**
+
+Every original driver opens by loading the lecturer's framework from an
+absolute path on a 1987 university machine:
+
+```lisp
+(load '/user1/staff/john/ct/c)      ; fst.l:159, fcc.l:1, frexpr.l:15
+```
+
+With the built-in `load`, [fst.l](fst.l) stops at line 159 and none of the
+token tables, precedence tables or `c:init` are ever defined. The
+replacement reports and skips a missing file, so the rest of the driver
+still runs and everything that *is* present comes up.
+
+It is written out longhand (open, `read`, `eval`, `close`) rather than
+wrapping the builtin, because `(getd 'load)` on a PC-LISP builtin returns
+the marker `binary` rather than anything callable.
+
+## A PC-LISP scanner quirk to know about
+
+**An unescaped `|` inside a double-quoted string terminates the string.**
+PC-LISP's scanner treats `|` as a symbol delimiter without first checking
+whether it is inside a string literal, so
+
+```lisp
+(princ "has |bars| in it")
+```
+
+silently truncates and then tries to evaluate `bars` as a variable. Write
+`\|` instead:
+
+```lisp
+(princ "has \|bars\| in it")
+```
+
+None of the 1987 sources are affected — none of their string literals
+contains a vertical bar — but anything newly written for this repository
+must take care, since the operator vocabulary is full of names like `|+=|`.
+
+## The missing course framework
+
+The lecturer's files — `c.l`, `expr.l`, `stat.l`, `sem2.l`, `asm.l` — are not
+in this repository. Reconstructions of the first four live in
+[`framework/`](framework/), and [`lib/franz.l`](lib/franz.l) maps the 1987
+absolute paths to them, so the original drivers resolve unchanged.
+
+They are **not the originals**: they are files satisfying every constraint the
+surviving code imposes. Confidence ranges from high (`c.l`, `expr.l`, whose
+interfaces and output formats are pinned by dozens of call sites) to moderate
+(`sem2.l`, whose output *shape* is invention). `asm.l` is not reconstructed at
+all — only three stub names survive. The evidence for each decision, and every
+place invention was needed, is set out in
+[`framework/README.md`](framework/README.md).
+
+With them in place the front end compiles K&R C end to end: source → tokens →
+parse tree → typed semantic form. What is still absent is code generation.
+
+## What still cannot work
+
+| | |
+|---|---|
+| `cfasl` | Loaded a compiled C object into the running Lisp. [fst.l:176](fst.l:176) used it for `clex.o`, the lex-generated Tiny C scanner — a VAX object file not in this repository. Stubbed with a diagnostic |
+| `fork` / `wait` | Used only by `startcc` in [fst.l:172](fst.l:172). Stubbed |
+| `asm.l` | Code generation. Not reconstructible — see [`framework/asm.l`](framework/asm.l) |
+
+## What runs
+
+```bash
+make test
+```
+
+170 tests, all passing. They cover:
+
+- the reconstructed scanner: maximal munch, octal/hex/suffixed integers,
+  character escapes, `/* */` comments (and that `//` is *not* one, per K&R)
+- the reconstructed expression parser: precedence, associativity, the
+  distinguished unary spellings, casts, `sizeof`, calls, K&R implicit
+  declaration
+- the reconstructed statement parser: every `c:statform` shape
+- declarations: struct offsets and padding, unions, enums, typedefs, arrays,
+  function types
+- a full K&R C function compiled from source text to typed semantic form
+- error detection and recovery, including that the compiler survives a bad
+  definition and carries on
+
+and, from before the reconstruction:
+
+- the reinstated Franz primitives, including `do`'s parallel semantics
+- [`fst.l`](fst.l) loading and `c:init` building every token, precedence and
+  semantic dispatch table
+- [`type.l`](type.l) — distinguished types interning correctly, so that
+  `eq` is type equality
+- [`mkrexpr.l`](mkrexpr.l) — generating a 12-level recursive descent parser
+  and *running* it, with correct precedence and associativity
+- [`pexpr.l`](pexpr.l) — the operator-precedence parser, and a check that
+  **both parsers produce the same tree** for the same input, which was the
+  point of Assignment 1
+- [`semp.l`](semp.l) — semantic analysis, including implicit coercions
+
+The `bl0-1987-trace` test reproduces the trace the lecturer posted to the
+course bulletin board in July 1987 ([`bl0`](bl0)):
+
+```
+-> (cx "char c; int i; c += i;")
+(|+=| c i)
+(nil charassop (int) |+=| (local (char) c) (local (int) i))
+```
+
+`(c:exprsem '(|+=| c i))` returns that list exactly.
+
+## Bugs fixed in the 1987 sources
+
+Every defect found is now fixed in place, with a comment at the site recording
+what was wrong, and a regression test for each. The full table is in
+[`framework/README.md`](framework/README.md). Summary:
+
+**Found only by running the code** — invisible to inspection:
+
+- **Array decay** ([semp.l](semp.l) `c:identsem`) produced a pointer to the array
+  rather than to its element, so arrays could not be subscripted.
+- **Subscript scaling** (`|c:[sem|`) used the size of the pointer, always 4,
+  rather than of the element.
+- **`|.|` and `|->|` were absent from `c:semfuncs`** ([fst.l](fst.l)), so every
+  member access reached `apply` with `nil`.
+- **Struct members were placed before being aligned** ([decl.l](decl.l)
+  `c:declare`), putting an `int` after a `char` at offset 5 instead of 8; union
+  members took a running offset instead of starting at 0.
+- **Array dimensions were recorded as symbols** (`c:mktype`) — `array-of-10`
+  instead of `10` — so `c:sizeof` multiplied by a symbol.
+- **`c:enum` discarded its lookahead token** and pushed back a literal `{` that
+  was never in the source, mis-parsing every tagged enum reference.
+- **`c:align` divided by zero** for an aggregate with no members.
+- **`fcc.l`** assigned an unbound `p` in `c:init`, and its `c:statsems` carried a
+  stray literal `while` in the `do` entry and a bare `nil` where `case` needs a
+  checker. `fst.l` had already corrected all three.
+
+**Visible by inspection:**
+
+- **`c:convint`** ([semp.l](semp.l)) read the free variable `right` where it meant
+  its own parameter `expr`. It worked only when the caller happened to have a
+  binding of that name in scope, as `c:compsem` does.
+- **`c:funcsem`** assigned `ftype` without binding it, leaking a global.
+- **`parseenum`** ([decl.l](decl.l)) reported and registered the free `c` — the
+  closing `}` — where it meant `name`.
+- **`c:ungetc`** was called at two sites and does not exist; every other call
+  spells it `c:unget`.
+
+### One change that is not a bug fix
+
+`constype` ([decl.l](decl.l)) used backquote. PC-LISP has no backquote reader
+macro, so the form failed to read and **`decl.l` stopped loading at that point**,
+leaving `c:mktype`, `c:enum`, `c:agg`, `parseagg` and `c:sizeof` undefined. That is
+why the `fcc.l` + `decl.l` stack had never run. It is now `(list nil nil m)`, which
+the following `rplacd` makes exactly equivalent. This is the only backquote in the
+repository; if more appear, install a reader macro with `setsyntax`.
+
+### Deliberately left alone
+
+- **`c:function` is a stub** ([decl.l](decl.l)) — not a bug, function bodies were
+  the next assignment. [framework/stat.l](framework/stat.l) implements them.
+- **Two `c:findtype` conventions.** [type.l](type.l) keys the tree as
+  `(get m 'c:type)`, [decl.l](decl.l) as `(get 'c:type m)`. Both are
+  self-consistent alternatives; each stack uses one, which is why they cannot be
+  loaded together.
+- **`c:init` is duplicated** across [fcc.l](fcc.l), [fst.l](fst.l) and `c.l`.

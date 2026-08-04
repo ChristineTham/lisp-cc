@@ -1,0 +1,479 @@
+# lisp-cc — A C compiler front end written in Lisp (1987)
+
+A Tiny C compiler front end — declaration parser, expression parsers, and semantic
+analyser — written in **Franz Lisp** for *Compiler Techniques* (Computer Science Honours,
+1987).
+
+> Author: Chris Tham (`christie`), SID 8444828
+> Course: CSHons Compiler Techniques / Advanced Compiler Techniques, 1987
+> Original platform: Franz Lisp on a VAX running BSD Unix
+
+**It runs.** A Franz Lisp interpreter is vendored in [`interp/`](interp/), so the 1987
+sources execute on macOS and Linux:
+
+```bash
+make test
+```
+
+---
+
+## Quick start
+
+```bash
+make          # build the interpreter (a few seconds, needs only a C compiler)
+make test     # 170 tests against the 1987 sources
+make repl     # interactive session with the compiler front end loaded
+```
+
+In the REPL, compile K&R C:
+
+```lisp
+(c:opens "int n; f(x) { return x + n; }")
+(c:xdefns)
+=> ((function-definition f (ftn-ret int) (x)
+      ({ string 1 ((return string 1 (+ x n))))                          ; parse tree
+      ({ string 1 ((return string 1                                     ; semantic form
+           (+ (int) (arg (int) x) (global (int) n)))))))
+```
+
+Or run the 1987 semantic analyser directly on a parse tree:
+
+```lisp
+(putprop 'c (list 'var c:typechar) 'c:local)
+(putprop 'i (list 'var c:typeint)  'c:local)
+(c:exprsem '(|+=| c i))
+=> (nil charassop (int) |+=| (local (char) c) (local (int) i))
+```
+
+That is byte-for-byte the output the lecturer posted to the course bulletin board in
+July 1987 — see [`bl0`](bl0).
+
+Or have [`mkrexpr.l`](mkrexpr.l) *write* a recursive-descent parser, then run it against
+the real scanner:
+
+```lisp
+(load 'mkrexpr)
+(def term (lambda nil (c:token)))     ; the leaf reader, as rexpr.l defines it
+(eval (mkrexpr c:binprec))            ; writes expr, expr1 … expr11 and evals them
+(c:opens "a + b * c")
+(expr)
+=> (+ a (* b c))
+```
+
+---
+
+## Table of contents
+
+- [Historical context](#historical-context)
+- [What it compiles](#what-it-compiles)
+- [Architecture](#architecture)
+- [File inventory](#file-inventory)
+- [Key data structures](#key-data-structures)
+- [How it was originally run](#how-it-was-originally-run)
+- [How it runs now](#how-it-runs-now)
+- [Bugs fixed](#bugs-fixed)
+- [Glossary of Franz Lisp primitives](#glossary-of-franz-lisp-primitives)
+
+---
+
+## Historical context
+
+The course was taught around a **shared compiler framework**. The lecturer (posting as
+`brucee`, see [`msgs`](msgs) and [`bl0`](bl0)) supplied the lexer, expression parser,
+statement parser, and code generator; students wrote and swapped in individual phases.
+
+Two Lisp dialects were in play, and the code carries interface files for both:
+
+| Dialect | Interface file | Notes |
+|---|---|---|
+| **Franz Lisp** | [`frexpr.l`](frexpr.l), [`fcc.l`](fcc.l), [`fst.l`](fst.l) | Berkeley's VAX Lisp; the production dialect |
+| **BruceLisp** | [`rexpr.l`](rexpr.l), [`cc.l`](cc.l), [`st.l`](st.l) | The lecturer's own Lisp, tracking Franz semantics |
+
+The [`msgs`](msgs) and [`bl0`](bl0) files are archived bulletin-board postings announcing
+BruceLisp updates — including the discovery that Franz's `progv` evaluates its first two
+arguments, and a working trace of `c:exprsem` on `char c; int i; c += i;`. They are the
+only surviving record of how the two dialects were kept in sync.
+
+[`echo.s`](echo.s) is unrelated to the Lisp compiler: a hand-written **VAX-11 assembly**
+version of `echo(1)` (note `movl`, `calls`, `sobgtr`, the `ap` argument pointer, and the
+`.word 0xc00` register-save mask), almost certainly a warm-up exercise establishing the
+target machine's calling convention. The original two-rule `Makefile` that built it is
+preserved as a comment in the current [`Makefile`](Makefile).
+
+## What it compiles
+
+**Tiny C** — a deliberately reduced C, defined by the token tables in
+[`fst.l:25-36`](fst.l:25):
+
+- **Base types:** `char`, `int`, `void`
+- **Storage classes:** `extern`, `static`, `register`, `typedef`
+- **Aggregates:** `struct`, `union`, `enum`
+- **Derived types:** pointers, arrays, functions
+- **Statements:** `if`/`else`, `while`, `do`, `for`, `switch`/`case`/`default`,
+  `return`, `break`, `continue`, blocks, null statement
+- **Operators:** the full K&R binary precedence ladder plus unary `& * - ! ~ ++ --`,
+  casts, calls, `.`, `->`, `[]`, `sizeof`
+
+Notably absent: `float`/`double`, `long`/`short`/`unsigned`, `goto`, the ternary `?:`,
+and the preprocessor (delegated to `/lib/cpp`, see [`fst.l:2`](fst.l:2)).
+
+## Architecture
+
+```mermaid
+flowchart TD
+    SRC["C source"] --> CPP["/lib/cpp -DTINY"]
+    CPP --> LEX["clex.o — lex scanner<br/>loaded via cfasl"]
+    LEX --> TOK["c:token / c:get / c:unget"]
+
+    TOK --> DECL["decl.l — declaration parser"]
+    TOK --> EXPR["expression parser<br/>mkrexpr.l or pexpr.l"]
+    TOK --> STAT["stat.l — statement parser<br/>(not in repo)"]
+
+    DECL --> TYPE["type.l — distinguished types"]
+    TYPE --> SYM["symbol property lists<br/>c:global / c:local / c:arg / c:member"]
+
+    EXPR --> TREE["parse tree<br/>(|+=| c i)"]
+    TREE --> SEM["semp.l — semantic analyser"]
+    SYM --> SEM
+    SEM --> FORM["semantic form<br/>(nil charassop (int) |+=| ...)"]
+    FORM --> ASM["asm.l — code generator<br/>(not in repo)"]
+    ASM --> OUT["VAX assembly"]
+
+    style DECL fill:#2d6a4f,color:#fff
+    style EXPR fill:#2d6a4f,color:#fff
+    style SEM fill:#2d6a4f,color:#fff
+    style TYPE fill:#2d6a4f,color:#fff
+    style STAT fill:#1d4ed8,color:#fff
+    style ASM fill:#6c757d,color:#fff
+    style LEX fill:#1d4ed8,color:#fff
+```
+
+Green = the 1987 coursework. Blue = [reconstructed](framework/) from the constraints the
+coursework imposes. Grey = not recoverable.
+
+### The three parsing techniques
+
+The repository contains **two independent expression parsers**, which is the point of
+Assignment 1 — comparing techniques on the same grammar:
+
+1. **Recursive descent, generated** ([`mkrexpr.l`](mkrexpr.l)). Rather than hand-writing
+   one function per precedence level, `mkrexpr` takes the precedence table and *writes the
+   parser as Lisp source*, which is then `eval`'d. Two prototype function bodies
+   (`proto-rleft`, `proto-rright`) contain the placeholder symbols `ME`, `NEXT`, and
+   `OPLIST`; `cpproto` walks the prototype substituting the current level's names. Twelve
+   precedence levels become twelve functions `expr`, `expr1` … `expr11`, each calling the
+   next, with `term` at the bottom. This is macro-writing-macros — the compiler for the
+   compiler is itself generated.
+
+2. **Operator precedence** ([`pexpr.l`](pexpr.l)). A single loop with an explicit operator
+   stack. Precedence and associativity live on property lists (`opprec`, `opright`) rather
+   than in the call graph. Roughly 30 lines replace the twelve generated functions.
+
+3. **Recursive descent, hand-written** ([`decl.l`](decl.l)). Declarations need a different
+   approach because C declaration syntax is genuinely awkward — `c:item` recurses through
+   `*`, parenthesised groups, `[n]`, and `(args)`, accumulating a *list of type modifiers*
+   in inside-out order.
+
+### Semantic analysis
+
+[`semp.l`](semp.l) walks the parse tree and produces a typed, explicitly-coerced form.
+It is table-driven: [`fst.l:52-60`](fst.l:52) maps each operator to a handler via the
+`c:semfunc` property, so `c:exprsem` dispatches with `(get op 'c:semfunc)` rather than a
+large `cond`.
+
+The analyser is where Tiny C's implicit conversions become explicit:
+
+- **Implicit dereferencing** — an array or function identifier decays to `u&` (address-of),
+  [`semp.l:60-64`](semp.l:60)
+- **`char` promotion** — `char` operands are wrapped in `rchar` (read char) before
+  arithmetic; `char` assignment becomes `lchar` (load char), [`semp.l:136-140`](semp.l:136)
+- **Pointer arithmetic scaling** — `p + n` becomes `ptradd`, `p - q` becomes `ptrdiff`,
+  and `a[i]` is rewritten to `*(a + i * sizeof(*a))`, [`semp.l:70-80`](semp.l:70)
+- **Boolean coercion** — conditions become explicit `!= 0` comparisons via `c:makebool`,
+  [`semp.l:269-280`](semp.l:269)
+
+## File inventory
+
+### Written for the assignments
+
+| File | Lines | Purpose |
+|---|---:|---|
+| [`decl.l`](decl.l) | 361 | Declaration parser: storage classes, base types, `struct`/`union`/`enum` elaboration, type-modifier lists, `sizeof`, alignment/offset computation |
+| [`semp.l`](semp.l) | 293 | Semantic analyser for expressions: type checking, coercion insertion, L-value validation |
+| [`mkrexpr.l`](mkrexpr.l) | 91 | Recursive-descent expression parser **generator** |
+| [`pexpr.l`](pexpr.l) | 69 | Operator-precedence expression parser |
+| [`type.l`](type.l) | 58 | Distinguished (hash-consed) type construction |
+
+### Drivers and interfaces
+
+| File | Lines | Purpose |
+|---|---:|---|
+| [`fst.l`](fst.l) | 184 | Franz Lisp driver for the semantic parser; full token/precedence/semantic tables, `c:init`, `cfasl` of the lex scanner |
+| [`fcc.l`](fcc.l) | 142 | Franz Lisp driver for the declaration parser |
+| [`st.l`](st.l) | 18 | BruceLisp driver for the semantic parser |
+| [`cc.l`](cc.l) | 16 | BruceLisp driver for the declaration parser |
+| [`rexpr.l`](rexpr.l) | 31 | BruceLisp harness for the expression parsers |
+| [`frexpr.l`](frexpr.l) | 45 | Franz Lisp harness for the expression parsers |
+| [`franz.l`](franz.l) | 6 | Defines `listp` in terms of Franz's `dtpr` |
+
+### Not Lisp
+
+| File | Purpose |
+|---|---|
+| [`echo.s`](echo.s) | VAX-11 assembly implementation of `echo(1)` |
+| [`msgs`](msgs), [`bl0`](bl0) | Archived BruceLisp update postings from the lecturer |
+
+### Added to make it run (not 1987)
+
+| Path | Purpose |
+|---|---|
+| [`interp/`](interp/) | Vendored PC-LISP — a Franz Lisp dialect in ANSI C. See [`interp/PROVENANCE.md`](interp/PROVENANCE.md) |
+| [`framework/`](framework/) | Reconstructions of the lecturer's missing files. See [`framework/README.md`](framework/README.md) |
+| [`lib/franz.l`](lib/franz.l) | Franz compatibility prelude: `do`, `progn`, `dtpr`, `ncons`, `symbolp`, `terpr`, `load` |
+| [`lib/boot.l`](lib/boot.l) | Loads the front end for `make repl` |
+| [`test/run-tests.l`](test/run-tests.l) | 170-test suite |
+| [`test/lexstub.l`](test/lexstub.l) | Token-list scanner fixture, used to drive the two expression parsers in isolation |
+| [`Makefile`](Makefile) | Build, test, REPL. Retains the original `myecho` rule |
+| [`PORTING.md`](PORTING.md) | What was supplied, what still cannot work, and why |
+
+### Referenced but **not present**
+
+Supplied by the course framework and left on the 1987 university filesystem:
+
+`c.l` (lexer interface: `c:open`, `c:close`, `c:token`, `c:get`, `c:unget`, `c:error`,
+`c:filename`, `c:lineno`) · `expr.l` · `stat.l` · `sem2.l` · `asm.l` · `debug.l` ·
+`trace` · `clex.o` (the compiled `lex` scanner)
+
+The absolute paths in [`fst.l:159-164`](fst.l:159) preserve where they lived:
+`/user1/staff/john/ct/c` and `/user1/other/brucee/lib/lisp/`.
+
+## Key data structures
+
+### Distinguished types (hash consing)
+
+Types are **interned** so that type equality is pointer equality — `eq` rather than a
+recursive walk. [`type.l`](type.l) maintains, for each modifier (`ptr-to`, `ftn-ret`,
+`array-of-N`), a binary search tree of every type built with it, ordered by the machine
+address of the subtype (`maknum`). `c:findtype` returns the existing node if one exists,
+otherwise splices in a new one.
+
+A type is then just a list, readable left to right:
+
+```lisp
+(int)                  ; int
+(ptr-to char)          ; char *
+(ftn-ret int)          ; int ()
+(array-of-10 ptr-to int)  ; int *[10]
+```
+
+This is why [`semp.l`](semp.l) can test types with `(eq ltype rtype)` and
+`(eq ltype c:typeint)` throughout.
+
+### The symbol table *is* the symbol
+
+There is no separate symbol table structure. Every C identifier is a Lisp symbol, and its
+declaration lives on its property list:
+
+| Indicator | Value | Meaning |
+|---|---|---|
+| `c:global` | `(var extern (ftn-ret int))` | file-scope declaration |
+| `c:global` | `(typedef (ptr-to char))` | typedef |
+| `c:global` | `(enum 3)` | enum constant with value |
+| `c:local` | `(… type …)` | block-scope variable |
+| `c:arg` | `(… type …)` | function parameter |
+| `c:member` | `(aggname type offset)` | struct/union member |
+
+Token classification uses the same trick in reverse: `(c:add 'c:ctoken 'while)` puts `t` on
+`while`'s plist under indicator `c:ctoken`, and `(c:in 'c:ctoken x)` tests it — sets as
+property lists, giving O(1) membership without a hash table ([`fst.l:10-23`](fst.l:10)).
+
+### Semantic forms
+
+`c:exprsem` returns a list whose **car is an L-value flag** and whose tail is the semantic
+form proper:
+
+```
+( <lvalue-p> <operation> <type> . <operands> )
+```
+
+Callers strip the flag with `(cdr …)` before embedding a subexpression in a parent. The
+worked example from [`bl0`](bl0):
+
+```lisp
+-> (cx "char c; int i; c += i;")
+(|+=| c i)                                                     ; parse tree
+(nil charassop (int) |+=| (local (char) c) (local (int) i))    ; semantic form
+```
+
+The `+=` on a `char` has become a distinct `charassop` operation with an explicit `int`
+result type — exactly the information the code generator needs.
+
+## How it was originally run
+
+```lisp
+; Franz Lisp, declaration parser
+(load 'fcc)
+(cc "test.c")
+
+; Franz Lisp, semantic parser
+(load 'fst)
+(cc "test.c")
+
+; Compare expression parsers on the same input
+(load 'frexpr)
+(eval (mkrexpr c:binprec))   ; generated recursive descent
+(getexpr 'testfile)
+
+(load 'pexpr)
+(mkpexpr c:binprec)          ; operator precedence
+(getexpr 'testfile)
+```
+
+## How it runs now
+
+Instead of porting the compiler to a modern Lisp, the interpreter was brought to the
+compiler: [`interp/`](interp/) vendors **PC-LISP**, a BSD-licensed Franz Lisp dialect in
+ANSI C that builds on Linux, macOS and Windows. Nothing was rewritten to suit the new
+host — the only edits to 1987 files are the [bug fixes](#bugs-fixed) below.
+
+Everything Franz had that PC-LISP lacks is reinstated in
+[`lib/franz.l`](lib/franz.l) — `do`, `progn`, `dtpr`, `ncons`, `symbolp`, `terpr` — plus
+one added C builtin, `maknum`, which returns an object's machine address and so cannot be
+written in Lisp.
+
+PC-LISP fits where a modern Common Lisp would not, for three reasons that fall directly
+out of how this code is written:
+
+- **It is dynamically scoped.** `c:declare` reads `c:where`, a variable bound by its
+  caller `c:decl` ([`decl.l:116`](decl.l:116)). This is pervasive, not incidental.
+- **It has no package system.** In Common Lisp `c:decl` reads as package `C`, external
+  symbol `DECL`, and `'c:` — used as a *value* at [`decl.l:279`](decl.l:279) — is a read
+  error. Here all ~120 `c:` names read exactly as written.
+- **It preserves symbol case.** `(concat "array-of-" 3)` at
+  [`decl.l:196`](decl.l:196) and `(concat 'array-of- 3)` at [`type.l:50`](type.l:50)
+  produce the *same* symbol. Under Common Lisp's upcasing reader they would not, and the
+  two files would silently disagree about the identity of array types.
+
+The original Franz Lisp Opus 38 was considered and rejected: it targets vax, tahoe and
+68k only, needs hand-written assembly for stack frames, and assumes a 32-bit address
+space. See [`interp/PROVENANCE.md`](interp/PROVENANCE.md).
+
+### The reconstructed framework
+
+The lecturer's files — `c.l`, `expr.l`, `stat.l`, `sem2.l`, `asm.l` — were never in this
+repository; the drivers load them from absolute paths on a university machine that no
+longer exists. [`framework/`](framework/) contains reconstructions of the first four, and
+[`lib/franz.l`](lib/franz.l) maps the old paths to them, so the 1987 drivers resolve
+unchanged.
+
+They are **not the originals**. They are files that satisfy every constraint the surviving
+code imposes — and those constraints are tighter than they look. The `c:statform` and
+`c:statsem` tables agree on slot counts across all 13 statement forms; [`msgs`](msgs)
+records the parse-node format verbatim; and every branch of `c:exprsem` pins one node
+shape of the expression tree. Confidence is high for [`c.l`](framework/c.l) and
+[`expr.l`](framework/expr.l), good for [`stat.l`](framework/stat.l) and
+[`decl.l`](framework/decl.l), moderate for [`sem2.l`](framework/sem2.l) — whose output
+*shape* is invention. [`asm.l`](framework/asm.l) is **not** reconstructed: only three stub
+names survive, so writing one would be new design, not recovery.
+
+Every deduction and every place invention was needed is set out in
+[`framework/README.md`](framework/README.md).
+
+### What still cannot run
+
+**Code generation.** Everything upstream of it works: K&R C source → tokens → parse tree →
+typed semantic form. `cfasl` ([`fst.l:176`](fst.l:176)) loaded `clex.o`, a VAX object file,
+into the running Lisp; it is stubbed with a diagnostic.
+
+Full detail in [`PORTING.md`](PORTING.md).
+
+### Tests
+
+`make test` runs 170 tests. Beyond the original phases — type interning, both expression
+parsers agreeing on the same input, `semp.l`'s coercions — they cover the scanner's
+maximal munch and escapes, struct offsets and padding, a complete K&R C function compiled
+from source text to semantic form, and error recovery. All pass.
+
+They also **assert the 1987 bugs** listed below, so that a future fix shows up as a
+failure rather than passing unnoticed.
+
+## Bugs fixed
+
+Running the code for the first time in 38 years surfaced defects that inspection had
+missed. All are now fixed in place, each with a comment at the site, and the test suite
+carries a regression for every one. The full table is in
+[`framework/README.md`](framework/README.md); the ones that mattered most:
+
+- **Array decay.** [`semp.l`](semp.l) made `int a[10]` decay to `(ptr-to array-of-10 int)`
+  — a pointer to the *array* — where C requires a pointer to the element. Subscripting a
+  pointer worked; subscripting an array did not, which is why `switch (table[i])` used to
+  report "switch expression must be an integer".
+- **Subscript scaling.** The index was scaled by `sizeof` the *pointer*, always 4. For a
+  `char` array it must be 1.
+- **`|.|` and `|->|` were never registered** in `c:semfuncs` ([`fst.l`](fst.l)), so every
+  member access called `apply` with `nil`. The handlers existed in [`semp.l`](semp.l) all
+  along under exactly the name the table's convention requires.
+- **Struct member alignment.** [`decl.l`](decl.l) placed each member *before* aligning, so
+  in `struct { int a; char b; int c; }` the third member landed at offset 5 instead of 8.
+- **Array dimensions were symbols.** `c:mktype` recorded `array-of-10` as the dimension
+  instead of `10`, so `c:sizeof` multiplied by a symbol.
+- **`c:enum` lost a token**, discarding its lookahead and pushing back a literal `{` that
+  was never in the source — so `enum col x;` mis-parsed.
+
+Plus `c:convint`'s free `right`, `c:funcsem`'s unbound `ftype`, `parseenum` registering
+the closing brace as the enum name, two calls to a nonexistent `c:ungetc`, a `mod` by zero
+in `c:align`, and three defects in [`fcc.l`](fcc.l).
+
+One change is **not** a bug fix: `constype` used backquote, which PC-LISP's reader lacks,
+so [`decl.l`](decl.l) silently stopped loading there and everything below it was left
+undefined — which is why the `fcc.l` + `decl.l` stack had never run at all. It is now
+`(list nil nil m)`, exactly equivalent given the `rplacd` that follows.
+
+### Left alone
+
+- **`c:function` is still a stub** ([`decl.l`](decl.l)) — function bodies were the next
+  assignment. [`framework/stat.l`](framework/stat.l) implements them for the `fst.l` stack.
+- **Two `c:findtype` conventions.** [`type.l`](type.l) keys the type tree as
+  `(get m 'c:type)`, [`decl.l`](decl.l) as `(get 'c:type m)`. Both are self-consistent —
+  alternatives, not defects. Each stack uses one, which is why they cannot be loaded
+  together.
+- **`c:init` is duplicated** across [`fcc.l`](fcc.l), [`fst.l`](fst.l) and `c.l`.
+  `fst.l` is the later and fuller version.
+
+## Next steps
+
+The front end is complete: K&R C source goes in, a typed semantic form comes out. What
+remains is **a code generator** — `asm.l`. The 1987 target was VAX under 4.xBSD, and
+[`echo.s`](echo.s) shows the calling convention it was aiming at: a `.word` register save
+mask at each entry, arguments through `ap`, `calls` for the call sequence.
+
+That is a design job rather than a recovery one, and it has a prerequisite: it means
+fixing the shape of the statement semantic forms, which [`sem2.l`](framework/sem2.l)
+currently leaves close to the parse tree. Loop entry/exit labels, continue targets and a
+switch jump table all have to be decided together with whatever consumes them.
+
+## Glossary of Franz Lisp primitives
+
+For readers who know Common Lisp but not Franz:
+
+| Franz | Common Lisp | Notes |
+|---|---|---|
+| `(def f (lambda …))` | `(defun f …)` | |
+| `dtpr` | `consp` | "dotted pair" |
+| `ncons` | `(list x)` | cons onto `nil` |
+| `putprop` | `(setf (get sym ind) val)` | argument order: `(putprop sym val ind)` |
+| `concat` | `intern` + `format` | **builds a symbol** from parts |
+| `maknum` | — | machine address of an object |
+| `add1` / `sub1` | `1+` / `1-` | |
+| `lessp` / `greaterp` | `<` / `>` | |
+| `add` / `diff` / `product` | `+` / `-` / `*` | |
+| `fixp` | `integerp` | |
+| `terpr` | `terpri` | |
+| `cfasl` | — | load a compiled C object file |
+| `progv` | `progv` | Franz evaluates *both* list arguments (see [`bl0`](bl0)) |
+
+---
+
+## Licence
+
+No licence specified. Coursework from 1987, preserved as-is.
