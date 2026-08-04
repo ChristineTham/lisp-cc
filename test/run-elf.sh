@@ -27,10 +27,10 @@ trap 'rm -rf "$WORK"' 0
 pass=0
 fail=0
 
-for src in test/cc/*.c brucelisp/*.c libv7/*/*.c; do
+for src in test/cc/*.c brucelisp/*.c libv7/*/*.c v7cmd/*.c; do
 	name=$(basename "$src" .c)
 	inc="-Iinclude"
-	case "$src" in libv7/*) inc="-Ilibv7/include -Iinclude" ;; esac
+	case "$src" in libv7/*|v7cmd/*) inc="-Ilibv7/include -Iinclude" ;; esac
 	grep -q 'V7LIB' "$src" && inc="-Ilibv7/include -Iinclude"
 	cc -E -nostdinc $inc -D__TINYC__ -D__linux__ -U__APPLE__ "$src" > "$WORK/$name.i"
 	printf '(load "lib/franz.l")(load (quote fst))(load (quote framework/asm))\n(a:settarget (quote linux))(c:compile "%s" "%s")\n' \

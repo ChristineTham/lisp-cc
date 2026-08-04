@@ -1,0 +1,55 @@
+v7cmd -- the Unix v7 user commands, the conformance suite
+=========================================================
+
+Twenty-six user commands of Seventh Edition Unix (Bell Laboratories,
+1979), from the same tape as ../libv7, compiled by the 1987 compiler
+against the 1979 C library and then RUN, with their behaviour judged
+against fixed expectations and oracles.  This is what compiler
+conformance means here: not a feature list, but grep grepping, sort
+sorting two thousand lines into the order the host's sort agrees
+with, and diff -e emitting an ed script that replays back into the
+other file.
+
+	make			builds every command into bin/
+	../test/run-v7cmd.sh	runs and judges them
+
+THE COMMANDS, VERBATIM 1979 SOURCE:
+
+	basename cal cb cmp col comm deroff diff3 echo fgrep
+	grep join look od rev split sum tr tsort uniq wc yes
+
+ADAPTED, each departure marked at the site:
+
+	cat	the "cat x >x" guard asked fstat whether stdout was a
+		file; fstat is below this library's floor, so the
+		guard is gone and that ancient footgun is loaded again
+	units	caught signal 8 (pdp-11 floating exception); ieee
+		arithmetic is quiet.  units.lib is /usr/lib/units off
+		the same tape, passed as an argument in the tests
+	diff	directory arguments needed stat, cleanup handlers
+		needed signal, -h ran /usr/lib/diffh via exec; all
+		three are below the floor.  The Hunt-McIlroy core is
+		untouched, and diff -e | ed reproduces the second
+		file from the first
+	sort	cleanup handlers and the -o identity check (stat) are
+		gone; the merge and the temp-file dance are untouched.
+		It measures memory from the break, brk(2) now being in
+		the library, rather than from the loader's end symbol
+
+NOT TAKEN: everything needing fork/exec, signal at its heart, stat,
+ttys or the password file -- the shell, ed, ls, ps, tar and friends.
+The floor is a dozen fd calls; these commands are what fits on it
+honestly.
+
+WHAT THEY TAUGHT THE COMPILER.  Real 1979 programs bent the compiler
+in ways the library had not: array parameters adjust to pointers
+(echo declares char *argv[] and says argv++); an enum member is an
+integral value (tsort); one name may be a member of several structs
+(units gives factor and dim to two);  unsigned short is a base type
+of its own (od keeps words in it, and they must not sign-extend);
+sizeof(x) keeps the declared type of x, parentheses and all; a char
+array may be initialised by a braced string (cal's day header); a
+goto label may sit against default: in a switch (grep's defchar);
+local names are function-flat, so od's two sibling blocks declaring
+unsigned short sn share one slot; and main gets the crt0 contract --
+its return flushes the 1979 stdio through exit.

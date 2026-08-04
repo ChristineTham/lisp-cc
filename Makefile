@@ -33,6 +33,13 @@ $(V7LIB): $(BL) $(wildcard libv7/*/*.c) $(wildcard libv7/include/*.h)
 libv7: $(V7LIB)
 .PHONY: libv7
 
+# The v7 user commands: the conformance suite.
+V7CMDS = $(wildcard v7cmd/*.c)
+
+v7cmd: $(BL) $(V7LIB) $(V7CMDS)
+	cd v7cmd && $(MAKE)
+.PHONY: v7cmd
+
 # BruceLisp has no REPL banner and no prompt, so the suite's output
 # needs no filtering. Success is judged from the summary line.
 test: $(BL)
@@ -67,7 +74,11 @@ test-ml: $(BL)
 		echo "*** TESTS FAILED ***"; exit 1; \
 	fi
 
-test-all: test test-cc test-elf test-ml
+# Every v7 command compiled, then run and judged against expectations.
+test-v7cmd: v7cmd
+	@test/run-v7cmd.sh
+
+test-all: test test-cc test-elf test-ml test-v7cmd
 
 # The self-hosting proof: the compiler builds its own interpreter, the
 # result passes every suite, and recompiling through it reproduces the
@@ -87,6 +98,7 @@ repl-bl: repl
 clean:
 	cd brucelisp && $(MAKE) clean
 	cd libv7 && $(MAKE) clean
+	cd v7cmd && $(MAKE) clean
 	rm -f $(BLOUT) test/.last-run test/.last-run-ml echo.o myecho
 
 # ---------------------------------------------------------------------

@@ -28,3 +28,16 @@ register n;
 	brkp += n;
 	return(p);
 }
+
+/* brk(2)'s other face: set the break outright.  sort feels for the
+ * top of memory this way, lowering its request until brk says yes. */
+brk(p)
+register char *p;
+{
+	if (brkp == 0)
+		brkp = (char *)arena;
+	if (p < (char *)arena || p > (char *)&arena[NARENA])
+		return(-1);
+	brkp = p;
+	return(0);
+}

@@ -12,3 +12,4 @@ echo.o
 myecho
 libv7/*/*.o
 libv7/libv7.a
+v7cmd/bin/
