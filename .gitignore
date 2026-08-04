@@ -1,0 +1,13 @@
+# Interpreter build products
+interp/src/*.o
+interp/src/pc-lisp
+interp/src/pc-lisp.exe
+interp/pc-lisp.ps
+interp/pc-lisp.toc
+
+# Test output
+test/.last-run
+
+# The original VAX target (cannot be built off a VAX, but just in case)
+echo.o
+myecho

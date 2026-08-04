@@ -1,0 +1,42 @@
+Message from brucee, posted Tue Jul 21 14:08:06 1987
+
+* Compiler Techniques BruceLisp update
+
+(dtpr l) is the franzish (lisp l) or (consp l).
+Introducing c:typebool, c:typeftnretint, c:typeptrtochar
+which are distinguished types (see c:init in c.l).
+expr.l has been changed to declare undefined idents which
+are followed by a '(' as:
+
+	`(var extern ,c:typeftnretint)
+
+on indicator c:global.  c:nullstat has been added to stat.l
+for the benefit of the c:statform of |;|, which was previously
+nil and thus indistinguishable from "no c:statform".  The
+parse form for a null statement is now:
+
+	`(|;| ,c:filename ,c:lineno nil)
+
+but who cares?
+
+Message from brucee, posted Tue Jul 21 14:08:06 1987
+
+* Compiler Techniques BruceLisp update
+
+(dtpr l) is the franzish (lisp l) or (consp l).
+Introducing c:typebool, c:typeftnretint, c:typeptrtochar
+which are distinguished types (see c:init in c.l).
+expr.l has been changed to declare undefined idents which
+are followed by a '(' as:
+
+	`(var extern ,c:typeftnretint)
+
+on indicator c:global.  c:nullstat has been added to stat.l
+for the benefit of the c:statform of |;|, which was previously
+nil and thus indistinguishable from "no c:statform".  The
+parse form for a null statement is now:
+
+	`(|;| ,c:filename ,c:lineno nil)
+
+but who cares?
+

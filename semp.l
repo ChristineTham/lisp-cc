@@ -1,0 +1,306 @@
+; Semantic parser for Tiny C
+; Written for CSHons Advanced Compiler Techniques 1987
+; Name: Chris Tham
+; SID: 8444828
+
+(setq c:badcoerce "bad coercion in expression")
+(setq c:badcomp "bad type in comparison expression")
+
+(def c:exprsem (lambda (exprtree)
+	(prog (op)
+		(return (cond
+			((dtpr exprtree)
+				(setq op (car exprtree))
+				(cond
+					((c:in 'c:binop op) (apply
+						(get op 'c:semfunc)
+						(list op
+							(c:exprsem (cadr exprtree))
+							(c:exprsem (caddr exprtree)))))
+					((c:in 'c:unop op) (c:unsem op
+						(c:exprsem (cadr exprtree))))
+					((eq op 'cast)
+						(c:castsem (cdr exprtree)))
+					((eq op 'call)
+						(c:callsem (cdr exprtree)))
+					((eq op 'function)
+						(c:funcsem (cadr exprtree)))
+					((eq op '|[|)
+						(|c:[sem| op
+							(c:exprsem (cadr exprtree))
+							(c:exprsem (caddr exprtree))))
+					((memq op '(|.| |->|)) (apply
+						(get op 'c:semfunc)
+						(list (c:exprsem (cadr exprtree)) (caddr exprtree))))
+					(t (c:error "INTERNAL: unrecognized parse tree"))))
+			((c:ident exprtree) (c:identsem exprtree))
+			((fixp exprtree) (list nil 'integer c:typeint exprtree))
+			((stringp exprtree) (list nil 'string c:typeptrtochar exprtree))
+			(t (c:error "INTERNAL: illegal parse tree" exprtree)))))))
+
+(def c:identsem (lambda (i)
+	(prog (itype ihead ilist)
+		(setq ilist (cond
+			((setq itype (get i 'c:local))
+				(list t 'local (cadr itype) i))
+			((setq itype (get i 'c:arg))
+				(list t 'arg (cadr itype) i))
+			((setq itype (get i 'c:global))
+				(setq ihead (car itype))
+				(cond
+					((eq ihead 'enum)
+						(list nil 'integer c:typeint (cadr itype)))
+					((eq ihead 'var)
+						(list t 'global (caddr itype) i))
+					(t (c:error "cannot use" i "as a variable"))))
+			(t (c:error i "undefined"))))
+		(setq itype (caddr ilist))
+		(setq ihead (car itype))
+		(return (cond
+			; Implicit dereferencing
+			; A function decays to a pointer to the function itself, but
+			; an array decays to a pointer to its ELEMENT: a is &a[0], of
+			; type int *, not int (*)[10].  Taking ptr-to of the array
+			; type made a[i] yield the array type back, so that only
+			; pointers, never arrays, could be subscripted.
+			((eq ihead 'ftn-ret)
+				(list nil '|u&| (c:findtype 'ptr-to itype) (cdr ilist)))
+			((get ihead 'c:arraydim)
+				(list nil '|u&|
+					(c:findtype 'ptr-to (cdr itype)) (cdr ilist)))
+			((eq ihead 'enum)
+				(rplaca (cddr ilist) c:typeint)
+				ilist)
+			(t ilist))))))
+
+(def |c:[sem| (lambda (op left right)
+	(prog (type)
+		(setq type (caddr right))
+		(setq right (c:convint right "bad index expression"))
+		(setq type (caddr left))
+		(or
+			(eq (car type) 'ptr-to)
+			(c:error "cannot index into expression of type" (caddr left)))
+		; Scale the index by the size of what is pointed AT, not by the
+		; size of the pointer, which was always 4.
+		(return (list t '|->| (cdr type) (cdr left)
+			(list '|*| c:typeint (cdr right)
+				(list 'integer c:typeint (c:sizeof (cdr type)))))))))
+
+(def |c:.sem| (lambda (left rident)
+	(or 
+		(and (c:ident rident) (get rident 'c:member))
+		(c:error rident "is not an aggregate member in expression"))
+	(|c:->sem| (cdr (c:unsem '|u&| left)) rident)))
+
+(def |c:->sem| (lambda (left rident)
+	(prog (rmem ltype)
+		(or 
+			(and
+				(c:ident rident)
+				(setq rmem (get rident 'c:member)))
+			(c:error rident "is not an aggregate member in expression"))
+		(setq left (cdr left))
+		(setq ltype (cadr left))
+		(or
+			(and
+				(eq (car ltype) 'ptr-to)
+				(eq (cdr ltype) (car rmem)))
+			(c:error "bad accessing of aggregate member"))
+		(return (list t '|->| (cadr rmem) left (caddr rmem))))))
+
+(def c:boolsem (lambda (op left right)
+	(list nil op c:typebool (c:makebool (cdr left)) (c:makebool (cdr right)))))
+
+(def c:compsem (lambda (op left right)
+	(prog (ltype)
+		(setq ltype (caddr left))
+		(setq
+			left (c:convint left c:badcomp)
+			right (c:convint right c:badcomp))
+		(return (list nil op c:typebool (cdr left) (cdr right))))))
+
+(def c:eqsem (lambda (op left right)
+	(prog (ltype rtype)
+		(setq ltype (caddr left) rtype (caddr right))
+		(or
+			(and
+				(eq (car ltype) 'ptr-to)
+				(or (eq ltype rtype) (c:null right)))
+			(and (eq (car rtype) 'ptr-to) (c:null left))
+			(return (c:compsem op left right)))
+		(return (list nil op c:typebool (cdr left) (cdr right))))))
+
+(def |c:,sem| (lambda (op left right)
+	(list nil op (caddr right) (cdr left) (cdr right))))
+
+(def |c:=sem| (lambda (op left right)
+	(prog (ltype rtype)
+		(setq ltype (caddr left) rtype (caddr right))
+		(or
+			(car left)
+			(c:error "bad L-value in assignment"))
+		(cond
+			((or (eq ltype c:typeint) (eq ltype c:typechar))
+				(setq right (c:convint right "illegal assignment"))
+				(and
+					(eq ltype c:typechar)
+					(setq op 'lchar ltype c:typeint)))
+			((eq ltype rtype))
+			((and (eq (car ltype) 'ptr-to) (c:null right)))
+			(t (c:error "type mismatch in assignment")))
+		(return (list nil op ltype (cdr left) (cdr right))))))
+
+(def c:assopsem (lambda (op left right)
+	(prog (ltype rtype)
+		(setq ltype (caddr left) rtype (caddr right))
+		(or
+			(car left)
+			(c:error "bad L-value in assop"))
+		(return (cond
+			((eq ltype c:typechar)
+				(list nil 'charassop c:typeint op (cdr left)
+					(cdr (c:convint right "illegal char assop"))))
+			; Pointer difference
+			((and
+				(eq op '|-=|)
+				(eq (car ltype) 'ptr-to)
+				(eq ltype rtype))
+				(list nil 'ptrassop ltype op (cdr left) (cdr right)))
+			((or
+				; Pointer addition / subtraction
+				(and
+					(memq op '(|+=| |-=|))
+					(eq (car ltype) 'ptr-to))
+				(eq ltype c:typebool)
+				(eq ltype c:typeint))
+				(list nil 'ptrassop ltype op (cdr left) (cdr
+					(c:convint right "bad assop coercion"))))
+			((eq ltype c:typeint)
+				(list nil op ltype (cdr left) (cdr
+					(c:convint right c:badcoerce))))
+			(t (c:error "illegal assop L-value")))))))
+
+(def c:arithsem (lambda (op left right)
+	(prog (ltype rtype)
+		(setq ltype (caddr left) rtype (caddr right))
+		(and (eq (car ltype) 'ptr-to) (return (cond
+			; Pointer subtraction / difference
+			((eq op '|-|)
+				(cond
+					((eq ltype rtype)
+						(list nil 'ptrdiff ltype (cdr left) (cdr right)))
+					(t (list nil 'ptradd ltype (cdr left)
+						(cdr (c:convint right "illegal pointer subtraction"))))))
+			; Pointer addition
+			((eq op '|+|) (list nil 'ptradd ltype (cdr left)
+				(cdr (c:convint right "illegal pointer addition")))))))
+		(return (list nil op c:typeint
+			(cdr (c:convint left c:badcoerce))
+			(cdr (c:convint right c:badcoerce)))))))
+
+(def c:unsem (lambda (op expr)
+	(prog (type)
+		(setq type (caddr expr))
+		(return (cond
+			((and (eq op '|u&|) (car expr))
+				(list nil op (c:findtype 'ptr-to type) (cdr expr)))
+			((and (eq op '|u*|) (eq (car type) 'ptr-to))
+				(list t '|->| (cdr type) (cdr expr) 0))
+			((memq op '(u- |~|))
+				(list nil op c:typeint (cdr (c:convint expr c:badcoerce))))
+			((eq op '|!|)
+				(list nil op c:typebool (c:makebool (cdr expr))))
+			((and (car expr) (or
+				(eq type c:typeint)
+				(eq type c:typechar)
+				(eq (car type) 'ptr-to)))
+				; increment/decrement operators
+				(list t op type (cdr expr)))
+			(t (c:error "illegal unary operation")))))))
+
+(def c:callsem (lambda (call)
+	(prog (func type)
+		(setq
+			func (cdr (c:exprsem (car call)))
+			type (cadr func))
+		(or (eq (car type) 'ftn-ret) (c:error "illegal function call"))
+		(setq type (cdr type))
+		(and (eq (car type) 'enum) (setq type c:typeint))
+		(return (nconc (list nil 'call type func)
+			(mapcar '(lambda (arg) (cdr (c:exprsem arg))) (cdr call)))))))
+
+(def c:funcsem (lambda (funcname)
+	(and
+		(or
+			(get funcname 'c:local)
+			(get funcname 'c:arg))
+		(c:error "function name hidden by local or argument declaration"))
+	; ftype was assigned without being bound here, leaking a global.
+	(prog (fdecl ftype)
+		(or
+			(setq fdecl (get funcname 'c:global))
+			(c:error "function undefined in expression"))
+		(and
+			(eq (car fdecl) 'var)
+			(eq (car (setq ftype (caddr fdecl))) 'ftn-ret)
+			(return (list t 'global ftype funcname)))
+		(c:error funcname "is not a function"))))
+
+(def c:castsem (lambda (cexpr)
+	(prog (expr type)
+		(c:castable (car cexpr))
+		(setq expr (cdr (c:exprsem (cadr cexpr))))
+		(setq type (cadr expr))
+		(c:castable type)
+		(return (cond
+			((eq type c:typechar)
+				(rplaca (cdr expr) c:typeint)
+				(list nil 'sxtchar c:typeint expr))
+			(t 
+				(rplaca (cdr expr) (car cexpr))
+				(cons nil expr)))))))
+
+(def c:castable (lambda (type)
+	(cond
+		((c:in 'c:casttype (car type)) t)
+		(t (c:error "cannot cast type" type)))))
+
+(def c:convint (lambda (expr errmsg)
+	(prog (type)
+		(setq type (caddr expr))
+		; These two read the free variable "right" where they meant the
+		; parameter "expr".  It happened to work only when the caller had
+		; a binding of that name in scope, as c:compsem does; anywhere
+		; else it converted the wrong operand or failed outright.
+		(return (cond
+			((eq type c:typeint) expr)
+			((eq type c:typechar) (c:rchar expr))
+			((eq type c:typebool) (c:btoi expr))
+			(t (c:error errmsg)))))))
+
+(def c:makebool (lambda (expr)
+	(prog (type)
+		(setq type (cadr expr))
+		(return (cond
+			((eq type c:typebool) expr)
+			((or (eq type c:typeint) (eq (car type) 'ptr-to))
+				(list '|!=| c:typebool expr
+					(list 'integer c:typeint 0)))
+			((eq type c:typechar)
+				(list '|!=| c:typebool (cdr (c:rchar expr))
+					(list 'integer c:typeint 0)))
+			(t (c:error "illegal test expression")))))))
+
+(def c:rchar (lambda (expr)
+	(list nil 'rchar c:typeint (cdr expr))))
+
+(def c:btoi (lambda (expr)
+	(rplaca (cddr expr) c:typeint)
+	expr))
+
+(def c:null (lambda (expr)
+	(and
+		(eq (cadr expr) 'integer)
+		(zerop (cadddr expr)))))
+

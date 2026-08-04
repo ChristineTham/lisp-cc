@@ -1,0 +1,24 @@
+Message from brucee, posted Wed Jul 29 12:14:43 1987
+
+* Compiler Techniques BruceLisp update
+
+Another franz suprise (thanks christie).  Apparently 'progv' is a
+strangish animal which evaluates its first two arguments to obtain
+a list of local variables and their initialisers respectively.  Yes,
+that's what the manual says:
+
+	(progv 'l_locv 'l_initv g_expr1 ...)
+
+So:
+	(progv '(i j) '(1 2) (+ i j))
+
+evaluates to 3.  BruceLisp now does this, too.  And you thought
+'do' was weird.
+
+My c:exprsem is installed in /tmp/lispcc.
+
+	-> (cx "char c; int i; c += i;")
+	(|+=| c i)
+	(nil charassop (int) |+=| (local (char) c) (local (int) i))
+	"char c; int i; c += i;"
+
