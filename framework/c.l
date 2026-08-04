@@ -477,6 +477,140 @@
 		(not (c:in 'c:ctoken x)))))
 
 ;-----------------------------------------------------------------------
+; Tables and c:init
+;-----------------------------------------------------------------------
+; msgs places these here:
+;
+;	Introducing c:typebool, c:typeftnretint, c:typeptrtochar
+;	which are distinguished types (see c:init in c.l).
+;
+; so c.l owned the token tables and the initialiser. fst.l and fcc.l each
+; carry their own copy and redefine c:init after loading this file, which
+; is why the README calls it duplicated three ways. The copy here follows
+; fst.l, the later and fuller of the two.
+;
+; The BruceLisp drivers -- cc.l, st.l -- depend on this: unlike fst.l and
+; fcc.l they define no tables of their own, they just (load 'c) and then
+; call (c:init).
+
+(setq c:base-types '(char int void))
+(setq c:storage-classes '(extern static register typedef))
+(setq c:keywords '(char int void extern static register typedef
+	struct union enum sizeof if else while do for switch
+	case default return break continue))
+(setq c:chartoks c:punctuators)
+
+(setq c:binprec '(
+	(R |,|)
+	(R |=| |&=| |\|=| |+=| |-=| |*=| |/=| |%=| |>>=| |<<=| |^=|)
+	(L |\|\||)
+	(L |&&|)
+	(L |\||)
+	(L |^|)
+	(L |&|)
+	(L |==| |!=|)
+	(L |>| |<| |>=| |<=|)
+	(L |>>| |<<|)
+	(L |+| |-|)
+	(L |%| |/| |*|)))
+
+(setq c:semfuncs '(
+	(|c:[sem| |[|)
+	(|c:,sem| |,|)
+	(|c:=sem| |=|)
+	(c:assopsem |&=| |\|=| |+=| |-=| |*=| |/=| |%=| |>>=| |<<=| |^=|)
+	(c:boolsem |\|\|| |&&|)
+	(c:arithsem |\|| |^| |&| |>>| |<<| |+| |-| |%| |/| |*|)
+	(c:eqsem |==| |!=|)
+	(c:compsem |>| |<| |>=| |<=|)
+	(|c:.sem| |.|)
+	(|c:->sem| |->|)))
+
+(setq c:binops '(|[| ptrdiff ptradd ptrsub lchar))
+
+(setq c:unops '(|++| |--| |post++| |post--|
+	|&| |*| |-| |!| |~| |u&| |u*| |u-|
+	sxtchar rchar))
+
+(setq c:statforms '(
+	(|{| c:statlist)
+	(if |(| c:cexpr |)| c:stat c:optelsepart)
+	(while |(| c:cexpr |)| c:stat)
+	(do c:stat while |(| c:cexpr |)| |;|)
+	(switch |(| c:cexpr |)| c:stat)
+	(case c:const |:| c:stat)
+	(default |:| c:stat)
+	(for |(| c:optexpr |;| c:optexpr |;| c:optexpr |)| c:stat)
+	(return c:optexpr |;|)
+	(break |;|)
+	(continue |;|)
+	(|;| c:nullstat)))
+
+(setq c:statdefault '(c:cexpr |;|))
+
+(setq c:statsems '(
+	(|{| c:semmap c:chkslist)
+	(if c:semmap c:chkbool c:chks c:chkopts)
+	(while c:loopsem c:chkbool c:chks)
+	(do c:loopsem c:chks c:chkbool)
+	(switch c:switchsem c:chkint c:chks)
+	(case c:casesem c:chknil c:chks)
+	(default c:defaultsem c:chks)
+	(for c:loopsem c:chkoptexpr c:chkoptbool c:chkoptexpr c:chks)
+	(return c:semmap c:chkretexpr)
+	(break c:breaksem)
+	(continue c:continuesem)
+	(|;| c:semmap)
+	(expr c:semmap c:chkexpr)))
+
+(setq c:doneinit nil)
+
+(def c:init (lambda nil
+	(do ((l c:base-types (cdr l)) (b))
+		((null l))
+		(setq b (car l))
+		(set (concat 'c:type b)
+			(putprop (car l) (ncons (car l)) 'c:basetype)))
+	(setq c:typebool '(c:bool))
+	(setq c:typeptrtochar (c:findtype 'ptr-to c:typechar))
+	(setq c:typeftnretint (c:findtype 'ftn-ret c:typeint))
+	(do ((i 0 (1+ i)) (l c:binprec (cdr l)) (p))
+		((null l))
+		(setq p (eq (caar l) 'L))
+		(do ((m (cdar l) (cdr m)) (o))
+			((null m))
+			(setq o (car m))
+			(c:add 'c:binop o)
+			(putprop o i 'c:prec)
+			(and p (c:add 'c:left o))))
+	(do ((l c:semfuncs (cdr l)) (f))
+		((null l))
+		(setq f (caar l))
+		(do ((m (cdar l) (cdr m)))
+			((null m))
+			(putprop (car m) f 'c:semfunc)))
+	(do ((l c:statforms (cdr l)))
+		((null l))
+		(putprop (caar l) (cdar l) 'c:statform))
+	(do ((l c:statsems (cdr l)))
+		((null l))
+		(putprop (caar l) (cdar l) 'c:statsem))
+	(c:set 'c:base-types c:base-types)
+	(c:set 'c:storage-classes c:storage-classes)
+	(c:set 'c:aggs '(struct union))
+	(c:set 'c:binop c:binops)
+	(c:set 'c:unop c:unops)
+	(c:set 'c:casttype c:base-types)
+	(c:add 'c:casttype 'ptr-to)
+	(c:set 'c:local-decl-head-tokens c:base-types)
+	(c:set 'c:local-decl-head-tokens c:storage-classes)
+	(c:set 'c:local-decl-head-tokens '(enum struct union))
+	(c:set 'c:ctoken c:chartoks)
+	(c:set 'c:ctoken c:keywords)
+	(c:add 'c:ctoken 'c:eof)
+	(setq c:doneinit t)))
+
+;-----------------------------------------------------------------------
 ; Initialisation
 ;-----------------------------------------------------------------------
 

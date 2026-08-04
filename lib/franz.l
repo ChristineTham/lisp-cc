@@ -199,13 +199,25 @@
 ; live in framework/; this table redirects the old paths to them, so the
 ; original sources still run unedited. See framework/README.md.
 
+; The BruceLisp drivers -- cc.l, st.l, rexpr.l -- load the same framework
+; by plain name, because that dialect had a search path. Those names are
+; aliased too. NOT decl: cc.l and st.l are the student's own drivers and
+; (load 'decl) would have found the decl.l beside them, which is the one
+; in this repository. debug and trace were BruceLisp's own and are gone;
+; they resolve to nothing and are skipped with a warning.
+
 (setq c:load-aliases '(
 	(/user1/staff/john/ct/c            . framework/c.l)
 	(/user1/other/brucee/lib/lisp/decl . framework/decl.l)
 	(/user1/other/brucee/lib/lisp/expr . framework/expr.l)
 	(/user1/other/brucee/lib/lisp/stat . framework/stat.l)
 	(/user1/other/brucee/lib/lisp/sem2 . framework/sem2.l)
-	(/user1/other/brucee/lib/lisp/asm  . framework/asm.l)))
+	(/user1/other/brucee/lib/lisp/asm  . framework/asm.l)
+	(c    . framework/c.l)
+	(expr . framework/expr.l)
+	(stat . framework/stat.l)
+	(sem2 . framework/sem2.l)
+	(asm  . framework/asm.l)))
 
 (def load (lambda (f)
 	(prog (n port form eofv a)
@@ -237,7 +249,7 @@
 ; file that no longer exists in this repository. There is no equivalent.
 
 (def cfasl (lambda (file entry fname disc lib)
-	(princ "cfasl: unsupported -- PC-LISP cannot load foreign object code")
+	(princ "cfasl: unsupported -- no foreign object loading on this host")
 	(terpr)
 	nil))
 
