@@ -20,7 +20,7 @@ make bootstrap
 ```
 rung 1: bl0 (host cc) compiles every brucelisp module
 rung 2a: bl1 runs the Lisp suite            tests run: 175   FAILURES: 0
-rung 2b: bl1 hosts the compiler             compiled and ran: 29   FAILURES: 0
+rung 2b: bl1 hosts the compiler             compiled and ran: 34   FAILURES: 0
 rung 2c: bl1 runs the maclisp subset        tests run: 33    FAILURES: 0
 rung 3: bl1 recompiles every module         all modules byte-identical
 
@@ -48,9 +48,16 @@ Compile a C file the v7 way:
 bin/cc -o prog prog.c && ./prog
 ```
 
+Or against the **real 1979 C library** (see [The v7 C library](#the-v7-c-library)):
+
+```bash
+bin/cc -lv7 -o prog prog.c && ./prog
+```
+
 `bin/cc` is system cpp → the 1987 Lisp compiler (brucelisp hosts it; `TCLISP` overrides)
 → system assembler and linker. The only headers are this repository's own
-[`include/`](include/) — five tiny K&R files shared verbatim with clang.
+[`include/`](include/) — five tiny K&R files shared verbatim with clang — or, under
+`-lv7`, Seventh Edition's own.
 
 ## Verified platforms
 
@@ -59,10 +66,10 @@ executed binaries and the bootstrap fixed point — never by inspection:
 
 | Platform | libc / cc | Lisp suite | compile-and-run | bootstrap fixed point |
 |---|---|---|---|---|
-| macOS 15 arm64 | Apple clang 21 | 175/175 | 29/29 | ✓ 14,238 lines byte-identical |
-| Debian 13 arm64 | glibc, gcc 14.4 | 175/175 | 29/29 | ✓ 14,239 lines byte-identical |
-| Ubuntu 24.04 arm64 | glibc, gcc 13.3 | 175/175 | 29/29 | ✓ 14,239 lines byte-identical |
-| Alpine 3.20 arm64 | **musl**, gcc 13.2 | 175/175 | 29/29 | ✓ 14,239 lines byte-identical |
+| macOS 15 arm64 | Apple clang 21 | 175/175 | 34/34 | ✓ 14,238 lines byte-identical |
+| Debian 13 arm64 | glibc, gcc 14.4 | 175/175 | 34/34 | ✓ 14,239 lines byte-identical |
+| Ubuntu 24.04 arm64 | glibc, gcc 13.3 | 175/175 | 34/34 | ✓ 14,239 lines byte-identical |
+| Alpine 3.20 arm64 | **musl**, gcc 13.2 | 175/175 | 34/34 | ✓ 14,239 lines byte-identical |
 
 (The one-line difference between targets is spelling — ELF's `.lcomm` — not code.)
 
@@ -290,6 +297,7 @@ The analyser is where Tiny C's implicit conversions become explicit:
 | Path | Purpose |
 |---|---|
 | [`brucelisp/`](brucelisp/) | A small Franz in K&R C — thirteen modules, a Makefile and a man page, laid out as a 1984 Unix project. See [`brucelisp/README`](brucelisp/README) |
+| [`libv7/`](libv7/) | The Unix v7 C library (Bell Labs, 1979), compiled by the 1987 compiler. See [`libv7/README`](libv7/README) |
 | [`framework/`](framework/) | Reconstructions of the lecturer's missing files. See [`framework/README.md`](framework/README.md) |
 | [`lib/franz.l`](lib/franz.l) | Franz compatibility prelude: `do`, `progn`, `dtpr`, `ncons`, `symbolp`, `terpr`, `load` |
 | [`lib/boot.l`](lib/boot.l) | Loads the front end for `make repl` |
@@ -487,6 +495,31 @@ the ANSI-restricted forms — which are exactly the forms a stack-machine code g
 can honour), member names prefixed V7-style, and the Lisp `nil` spelled `nilo` in C
 because the compiler uses its own `nil` to mean "no name here".
 
+### The v7 C library
+
+`make libv7` compiles **the C library of Seventh Edition Unix** — the 1979 Bell Labs
+source, vendored from the Henry Spencer tape — with the 1987 compiler, into
+[`libv7/libv7.a`](libv7/). Forty-seven of its files build **byte-for-byte as they came
+off the tape**: the real `struct _iobuf` stdio with `getc`/`putc` as macros, `_filbuf`
+and `_flsbuf`, the 1979 first-fit `malloc` running over an arena, `doscan` parsing
+scanf formats, `ecvt` doing decimal conversion by repeated `modf`. A program compiled
+with `bin/cc -lv7` gets all of it; the host libc holds only the floor — a dozen fd
+system calls (v7's `open` flags are the host's, unchanged) and `modf`/`ldexp`.
+
+The exceptions are exactly the pdp-11 assembly: `doprnt.s` became a C `_doprnt`, and
+the printf/scanf entries — which walked the caller's stack on the pdp-11 — instead
+name seven integer and seven floating parameters, which is precisely what the two
+arm64 register files hold. `sbrk` moves the break through a static arena. Every
+departure is marked at the site and catalogued in [`libv7/README`](libv7/README).
+
+Getting the 1979 source through taught the compiler its last K&R lessons: constant
+expressions and address constants in initialisers (`&_iob[_NFILE]`), arrays sized by
+their initialisers, braces around scalars — and one genuine codegen bug: a cast may
+lawfully retype a pointer expression (`(int)(p)|01` is how v7 malloc tags busy
+blocks), so pointer arithmetic now carries its element size in the node, where a
+retype cannot lose it. The v7 tests run on macOS and all three Linux distros; the
+whole library is in the ELF sweep.
+
 ### It generates code
 
 [`framework/asm.l`](framework/asm.l) emits **arm64 assembly** for Apple/Mach-O, which
@@ -572,8 +605,12 @@ undefined — which is why the `fcc.l` + `decl.l` stack had never run at all. It
 The circle is closed — source in, running binary out, interpreter self-compiled — so
 what remains missing is missing on purpose:
 
-- **varargs** — Apple arm64 passes them on the stack; the headers simply never declare
-  `printf`, and brucelisp prints numbers by hand.
+- **general varargs** — the pdp-11 trick (`&arg`, walk upward) cannot survive an ABI
+  that splits arguments across two register files, so `varargs.h` stays out and this
+  repository's own headers still never declare `printf`. The v7 library's printf and
+  scanf families exist under a documented convention instead — seven integer and seven
+  floating arguments per call, the register files named in full ([`libv7/README`](libv7/README));
+  brucelisp itself still prints numbers by hand.
 - **The external struct-by-value ABI** — struct arguments and returns use the internal
   V7 convention; calling an *external* function that takes or returns a struct by value
   would need AAPCS64 aggregate classing for no user in this tree.
@@ -666,6 +703,14 @@ year the course's VAX was new. The bootstrap now proves multi-file compilation.
 **Sole host** (`2a4a5f4`). brucelisp proven end to end on four platforms;
 PC-LISP retired to git history. 88 files, one interpreter, one compiler, and a
 fixed point.
+
+**The 1979 C library.** The v7 libc vendored from the Henry Spencer tape and
+compiled — 47 files byte-for-byte, stdio and malloc and doscan among them — by
+the 1987 compiler; the pdp-11 assembly corners (doprnt, the printf entries,
+sbrk) rewritten in period C under a documented register-file convention. The
+last compiler lessons: initialiser address constants, arrays sized by their
+initialisers, and pointer arithmetic that survives a retyping cast. Verified
+by executed binaries on macOS and three Linux distros.
 
 ## Licence
 

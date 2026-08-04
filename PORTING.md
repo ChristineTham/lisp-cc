@@ -192,6 +192,14 @@ every step demanded by real code and marked EXTENSION at the site:
 - **bitfields** — LSB-first packing into 8-byte containers, `sbfx` read, `bfi`
   read-modify-write, `:0` and unnamed padding, signed fields, address-of impossible by
   construction
+- **initialised data, the full K&R rules** — constant expressions folded at file
+  scope (`_U|_L`, `(1<<4)|2`), address constants (`buf`, `&_iob[_NFILE]`, emitted as
+  `.quad sym+off`), arrays sized by their initialisers (`char _ctype_[] = {...}`),
+  partial initialisation zero-filled, braces around scalars — everything v7's
+  `data.c` and `ctype_.c` write
+- **pointer arithmetic that survives a cast** — `ptradd`/`ptrsub`/`ptrdiff` carry
+  their element size inside the node, because `(int)(p)|01` (v7 malloc's busy tag)
+  lawfully retypes the expression after semantics and before code generation
 - **struct assignment** (V7, not K&R-1978) — unrolled block copy
 - **struct arguments and returns** (V7, not K&R-1978) — by value, the V7 way: an
   aggregate value travels as its address; the *callee* copies the argument into its
