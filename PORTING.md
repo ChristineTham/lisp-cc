@@ -197,6 +197,10 @@ every step demanded by real code and marked EXTENSION at the site:
   `.quad sym+off`), arrays sized by their initialisers (`char _ctype_[] = {...}`),
   partial initialisation zero-filled, braces around scalars — everything v7's
   `data.c` and `ctype_.c` write
+- **block-scope `static`** — a file-scope object with a hidden name (`fn.name`
+  in `.bss`), reached through the scope's own entry; frame layout skips it and
+  the value persists across calls, which v7's `_filbuf` buffer and the
+  interpreter's cell pool both rely on
 - **pointer arithmetic that survives a cast** — `ptradd`/`ptrsub`/`ptrdiff` carry
   their element size inside the node, because `(int)(p)|01` (v7 malloc's busy tag)
   lawfully retypes the expression after semantics and before code generation
