@@ -144,8 +144,11 @@ preserved as a comment in the current [`Makefile`](Makefile).
 - **Operators:** the full K&R binary precedence ladder plus unary `& * - ! ~ ++ --`,
   casts, calls, `.`, `->`, `[]`, `sizeof`
 
-Notably absent: `float`/`double`, `long`/`short`/`unsigned`, `goto`, the ternary `?:`,
-and the preprocessor (delegated to `/lib/cpp`, see [`fst.l:2`](fst.l:2)).
+Notably absent *in 1987*: `float`/`double`, `long`/`short`/`unsigned`, `goto`, the
+ternary `?:`, and the preprocessor (delegated to `/lib/cpp`, see [`fst.l:2`](fst.l:2)).
+All but floats have since been added as marked extensions — see
+[PORTING.md](PORTING.md#the-kr-extensions); the preprocessor is still delegated, now to
+the system `cpp` via [`bin/cc`](bin/cc), exactly in the 1987 spirit.
 
 ## Architecture
 

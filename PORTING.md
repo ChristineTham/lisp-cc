@@ -155,8 +155,9 @@ all — only three stub names survive. The evidence for each decision, and every
 place invention was needed, is set out in
 [`framework/README.md`](framework/README.md).
 
-With them in place the front end compiles K&R C end to end: source → tokens →
-parse tree → typed semantic form. What is still absent is code generation.
+With them in place the compiler runs K&R C end to end: source → tokens →
+parse tree → typed semantic form → **arm64 assembly** ([`framework/asm.l`](framework/asm.l),
+new work — see the README's self-hosting section for how far that now goes).
 
 ## What still cannot work
 
@@ -164,7 +165,7 @@ parse tree → typed semantic form. What is still absent is code generation.
 |---|---|
 | `cfasl` | Loaded a compiled C object into the running Lisp. [fst.l:176](fst.l:176) used it for `clex.o`, the lex-generated Tiny C scanner — a VAX object file not in this repository. Stubbed with a diagnostic |
 | `fork` / `wait` | Used only by `startcc` in [fst.l:172](fst.l:172). Stubbed |
-| `asm.l` | Code generation. Not reconstructible — see [`framework/asm.l`](framework/asm.l) |
+| the original `asm.l` | The VAX generator is not reconstructible — three stub names survive. [`framework/asm.l`](framework/asm.l) is a new arm64 generator in its place |
 
 ## The K&R extensions
 
