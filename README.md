@@ -121,6 +121,7 @@ the real scanner:
 - [Two hosts](#two-hosts)
 - [Bugs fixed](#bugs-fixed)
 - [Glossary of Franz Lisp primitives](#glossary-of-franz-lisp-primitives)
+- [Version history](#version-history)
 
 ---
 
@@ -603,6 +604,68 @@ For readers who know Common Lisp but not Franz:
 | `progv` | `progv` | Franz evaluates *both* list arguments (see [`bl0`](bl0)) |
 
 ---
+
+## Version history
+
+Every stage below was gated the same way: suites of executed binaries, never
+inspection. Hashes are the merge points in `git log`.
+
+**1987 — the coursework.** The front end as submitted: declaration parser,
+expression parsers, semantic analyser, drivers for two Lisp dialects, and the
+lecturer's bulletin-board postings. Preserved in `b3bd639` with its VAX
+artifacts intact (`echo.s`, [`msgs`](msgs), [`bl0`](bl0)).
+
+**Running again** (`1e8c66f`..`902b966`). PC-LISP vendored as a Franz host;
+[`lib/franz.l`](lib/franz.l) reinstates the missing Franz primitives; the 1987
+sources load and run unmodified.
+
+**Reconstruction** (`b897636`..`2b8c28b`). The lecturer's never-present framework
+files — scanner, expression parser, statement parser, semantics — rebuilt from
+the constraints the surviving code imposes; the 175-test suite pins them down.
+Genuine 1987 bugs fixed, each commented at the site.
+
+**A second opinion** (`1bdc838`..`5a801a3`). BruceLisp reconstructed from scratch
+in K&R C. The same sources now pass the same tests on two independent
+interpreters; the disagreements (`arg`, `boole`, fixnum interning) were all real
+bugs in one of them.
+
+**Code generation** (`caff5a2`). [`framework/asm.l`](framework/asm.l)
+written new — three stub names were all that survived — targeting arm64/Mach-O:
+accumulator plus stack, nothing in registers across a statement. First executed
+binaries; the compile-and-run suite starts.
+
+**One source, two compilers** (`b1db8d4`). This repository's own K&R
+[`include/`](include/) headers, the v7-flavoured [`bin/cc`](bin/cc) driver, and
+the interpreter reworked until clang and the 1987 compiler accept the same C.
+
+**Self-hosting** (`ca2e793`..`e304a98`). The remaining gaps the interpreter's own
+source needed — ternary, the 32/64-bit libc boundary, `goto`, local initialisers
+— then the bootstrap: the compiler builds its own interpreter, the result passes
+every suite, and recompiling through it is byte-identical.
+
+**Linux** (`2a9cab6`..`fc0f091`). Same ABI, different spelling: ELF sections, GOT
+relocations, `.comm` alignment conventions. Proven on real arm64 VMs — Debian,
+Ubuntu, musl Alpine — same fixed point on all three.
+
+**Full K&R 1978** (`d06c691`..`f37646b`). Floating point with constants carried
+as text so the compiler never computes a float; real `unsigned`; `short`;
+bitfields (`sbfx`/`bfi`); decay in every rvalue context; `sizeof` of expressions;
+twelve-plus arguments.
+
+**The V7 profile** (`da9465a`..`dd9095c`). Struct assignment, then struct
+arguments and returns by value the way pcc did them — callee copies, static
+return buffer, faithfully non-reentrant. Plus the MacLisp-flavoured subset:
+read-time backquote, `*catch`/`*throw`.
+
+**A 1984 project** (`9a4c564`..`8cd7c31`). The toolchain learns separate
+compilation — per-file translation units, declaration-then-definition — and the
+interpreter is restructured into thirteen modules with a Makefile, plain-text
+README and man page, laid out the way a Unix programmer would have done it the
+year the course's VAX was new. The bootstrap now proves multi-file compilation.
+
+**Sole host** (`2a4a5f4`). brucelisp proven end to end on four platforms;
+PC-LISP retired to git history. 88 files, one interpreter, one compiler, and a
+fixed point.
 
 ## Licence
 
