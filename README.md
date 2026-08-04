@@ -9,18 +9,20 @@ analyser — written in **Franz Lisp** for *Compiler Techniques* (Computer Scien
 > Original platform: Franz Lisp on a VAX running BSD Unix
 
 **It self-hosts.** The 1987 compiler now accepts K&R C, generates arm64 assembly for
-macOS and Linux, and **compiles its own interpreter**: `brucelisp/bl.c` builds under the
-compiler, the result passes every test, and recompiling through it reproduces the
-assembly byte for byte.
+macOS and Linux, and **compiles its own interpreter**: every module of
+[`brucelisp/`](brucelisp/) — a thirteen-file 1984-style C project — builds under the
+compiler, the linked result passes every test, and recompiling through it reproduces
+the assembly byte for byte.
 
 ```bash
 make bootstrap
 ```
 ```
-rung 1: bl0 (host cc) compiles bl.c
+rung 1: bl0 (host cc) compiles every brucelisp module
 rung 2a: bl1 runs the Lisp suite            tests run: 175   FAILURES: 0
-rung 2b: bl1 hosts the compiler             compiled and ran: 21   FAILURES: 0
-rung 3: bl1 compiles bl.c; fixed point      bl1.s == bl2.s (byte-identical)
+rung 2b: bl1 hosts the compiler             compiled and ran: 29   FAILURES: 0
+rung 2c: bl1 runs the maclisp subset        tests run: 33    FAILURES: 0
+rung 3: bl1 recompiles every module         all modules byte-identical
 
 BOOTSTRAP FIXED POINT REACHED
 ```
@@ -50,7 +52,7 @@ bin/cc -o prog prog.c && ./prog
 
 `bin/cc` is system cpp → the 1987 Lisp compiler (brucelisp hosts it; `TCLISP` overrides)
 → system assembler and linker. The only headers are this repository's own
-[`include/`](include/) — four tiny K&R files shared verbatim with clang.
+[`include/`](include/) — five tiny K&R files shared verbatim with clang.
 
 ## Verified platforms
 
@@ -59,10 +61,10 @@ executed binaries and the bootstrap fixed point — never by inspection:
 
 | Platform | libc / cc | Lisp suite | compile-and-run | bootstrap fixed point |
 |---|---|---|---|---|
-| macOS 15 arm64 | Apple clang 21 | 175/175 | 21/21 | ✓ 12,417 lines byte-identical |
-| Debian 12 arm64 | glibc, gcc 14.4 | 175/175 | 21/21 | ✓ 12,418 lines byte-identical |
-| Ubuntu 24.04 arm64 | glibc, gcc 13.3 | 175/175 | 21/21 | ✓ byte-identical |
-| Alpine 3.20 arm64 | **musl**, gcc 13.2 | 175/175 | 21/21 | ✓ byte-identical |
+| macOS 15 arm64 | Apple clang 21 | 175/175 | 29/29 | ✓ 14,238 lines byte-identical |
+| Debian 13 arm64 | glibc, gcc 14.4 | 175/175 | 29/29 | ✓ 14,239 lines byte-identical |
+| Ubuntu 24.04 arm64 | glibc, gcc 13.3 | 175/175 | 29/29 | ✓ 14,239 lines byte-identical |
+| Alpine 3.20 arm64 | **musl**, gcc 13.2 | 175/175 | 29/29 | ✓ 14,239 lines byte-identical |
 
 (The one-line difference between targets is spelling — ELF's `.lcomm` — not code.)
 
@@ -169,10 +171,12 @@ ternary `?:`, bitfields, and the preprocessor (delegated to `/lib/cpp`, see
 [`fst.l:2`](fst.l:2)).
 
 **All of them have since been added as marked extensions** — the compiler now covers
-K&R 1978 plus the V7 struct-assignment extension: floating point (all arithmetic in
+K&R 1978 plus the V7 struct extensions: floating point (all arithmetic in
 double, constants carried as text to the assembler), real `unsigned` (udiv/lsr/b.lo),
 16-bit `short`, signed bitfields (`sbfx`/`bfi`), array decay in every rvalue context,
-`sizeof` of arbitrary expressions, twelve-plus arguments, and whole-struct assignment.
+`sizeof` of arbitrary expressions, twelve-plus arguments, whole-struct assignment, and
+structs passed to and returned from functions by value, the V7 way (callee copies its
+argument; returns land in a per-function static buffer, faithfully non-reentrant).
 See [PORTING.md](PORTING.md#the-kr-extensions). The preprocessor is still delegated,
 now to the system `cpp` via [`bin/cc`](bin/cc), exactly in the 1987 spirit. Deliberate
 omission: varargs — Apple arm64 passes them on the stack, and the headers simply never
@@ -289,7 +293,7 @@ The analyser is where Tiny C's implicit conversions become explicit:
 | Path | Purpose |
 |---|---|
 | [`interp/`](interp/) | Vendored PC-LISP — a Franz Lisp dialect in ANSI C. See [`interp/PROVENANCE.md`](interp/PROVENANCE.md) |
-| [`brucelisp/`](brucelisp/) | A small Franz in K&R C, reconstructing the lecturer's own dialect. See [`brucelisp/README.md`](brucelisp/README.md) |
+| [`brucelisp/`](brucelisp/) | A small Franz in K&R C — thirteen modules, a Makefile and a man page, laid out as a 1984 Unix project. See [`brucelisp/README`](brucelisp/README) |
 | [`framework/`](framework/) | Reconstructions of the lecturer's missing files. See [`framework/README.md`](framework/README.md) |
 | [`lib/franz.l`](lib/franz.l) | Franz compatibility prelude: `do`, `progn`, `dtpr`, `ncons`, `symbolp`, `terpr`, `load` |
 | [`lib/boot.l`](lib/boot.l) | Loads the front end for `make repl` |
@@ -424,8 +428,10 @@ space. See [`interp/PROVENANCE.md`](interp/PROVENANCE.md).
 
 Three of the 1987 drivers — [`cc.l`](cc.l), [`st.l`](st.l), [`rexpr.l`](rexpr.l) — were
 written not for Franz but for **BruceLisp**, the lecturer's own dialect, which never left
-the university. [`brucelisp/`](brucelisp/) reconstructs it: a small Franz in K&R C,
-about 1,600 lines and 96 primitives, with shallow binding, no garbage collector, and
+the university. [`brucelisp/`](brucelisp/) reconstructs it: a small Franz in K&R C —
+about 2,200 lines in thirteen modules (`eval.c`, `read.c`, `print.c`, `alloc.c`, …,
+each owning one concern, the whole laid out like a 1984 Unix project, troff man page
+included), 121 primitives, shallow binding, no garbage collector, and
 interned small fixnums (which [`mkrexpr.l`](mkrexpr.l) turns out to require — it asks
 `(eq count 1)` on a computed number).
 
@@ -460,14 +466,21 @@ Every deduction and every place invention was needed is set out in
 
 ### It self-hosts
 
-The full circle, run by `make bootstrap`: clang builds `bl.c` → that interpreter hosts
-the 1987 compiler compiling `bl.c` → the **self-compiled interpreter passes all 175 Lisp
-tests and hosts the compiler through all 21 compile-and-run tests** → recompiling `bl.c`
-through it reproduces all 12,417 lines of assembly byte for byte. Determinism is by
-construction — labels from a per-compile counter, tables walked in source order — so the
-fixed point is exact, and the whole cycle takes about a second.
+The full circle, run by `make bootstrap`: clang builds the thirteen brucelisp modules →
+that interpreter hosts the 1987 compiler compiling each module in turn → the modules are
+linked and the **self-compiled interpreter passes all 175 Lisp tests, hosts the compiler
+through all 29 compile-and-run tests, and passes the 33 MacLisp-subset tests** →
+recompiling every module through it reproduces all 14,238 lines of assembly byte for
+byte. Determinism is by construction — labels from a per-compile counter, tables walked
+in source order — so the fixed point is exact, and the whole cycle takes seconds.
 
-Getting `bl.c` through the compiler required only period-honest changes to the C: no
+The multi-module build is honest separate compilation: each `.c` file is its own
+translation unit, `bl.h` carries the `extern` declarations, and the system linker joins
+thirteen `.s` files — which is why the compiler had to learn C's
+declaration-then-definition rule (`extern int bsp;` in the header, `int bsp;` in
+`eval.c`).
+
+Getting brucelisp through the compiler required only period-honest changes to the C: no
 varargs (hand-rolled number printing), no `jmp_buf` (bare `int` buffers; `setjmp` only in
 the ANSI-restricted forms — which are exactly the forms a stack-machine code generator
 can honour), member names prefixed V7-style, and the Lisp `nil` spelled `nilo` in C

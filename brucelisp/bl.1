@@ -1,0 +1,56 @@
+.TH BL 1 "local"
+.SH NAME
+bl \- a small franz lisp
+.SH SYNOPSIS
+.B bl
+[ file ... ]
+.SH DESCRIPTION
+.I Bl
+is a dynamically scoped lisp interpreter of the franz persuasion,
+written to host the Tiny C compiler and reconstructed in the spirit of
+the lecturer's own BruceLisp of 1987.
+Each
+.I file
+argument is loaded in order; forms are then read from the standard
+input and evaluated until end of file.
+There is no prompt.
+.PP
+The dialect provides lambda, nlambda, lexpr and macro definitions via
+.BR def ;
+shallow dynamic binding;
+.B prog
+with
+.B go
+and
+.BR return ;
+.B errset
+and
+.BR err ;
+.B *catch
+and
+.BR *throw ;
+a read-time backquote; and property lists on symbols, which the
+compiler uses as its entire symbol table.
+Fixnums are 64 bits; small ones are interned so
+.B eq
+holds on them.
+.SH FILES
+.TP
+.B ../lib/franz.l
+franz compatibility prelude
+.TP
+.B ../lib/maclisp.l
+maclisp flavoured extras
+.SH "SEE ALSO"
+The Franz Lisp Manual (1983);
+K&R,
+.IR "The C Programming Language" ;
+../README.md for the reconstruction story.
+.SH BUGS
+There is no garbage collector; the operating system collects when the
+process exits.
+This is a decision, not an oversight: the workload is a compiler pass
+over a bounded file.
+.PP
+A function returning a structure uses a static buffer, faithfully
+reproducing the V7 convention and its non-reentrancy.

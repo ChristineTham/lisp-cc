@@ -14,16 +14,7 @@ BL       = brucelisp/bl
 TESTOUT  = test/.last-run
 BLOUT    = test/.last-run-bl
 
-# K&R function definitions were removed in C23, so the dialect is pinned.
-# -Wno-return-type: a K&R function with no value returns implicit int,
-# which every caller here ignores.
-# -nostdinc -Iinclude: brucelisp uses this repository's own headers -- the
-# same four files the Tiny C compiler uses -- so both compilers see one
-# truth. -fno-builtin stops clang second-guessing them; -fwrapv gives the
-# signed wrap the hash function relies on.
-BLCFLAGS = -std=gnu89 -O2 -fwrapv -fno-builtin -nostdinc -Iinclude \
-	-Wno-deprecated-non-prototype -Wno-return-type \
-	-Wno-incompatible-library-redeclaration
+# brucelisp pins its own K&R dialect flags; see brucelisp/Makefile.
 
 .PHONY: all interp test test-bl test-cc test-cc-bl test-elf test-ml test-all bootstrap repl repl-bl clean
 
@@ -34,8 +25,10 @@ interp: $(LISP)
 $(LISP):
 	$(MAKE) -C interp/src
 
-$(BL): brucelisp/bl.c include/stdio.h include/stdlib.h include/string.h include/setjmp.h
-	$(CC) $(BLCFLAGS) -o $@ brucelisp/bl.c
+BLSRC = $(wildcard brucelisp/*.c) brucelisp/bl.h
+
+$(BL): $(BLSRC) $(wildcard include/*.h)
+	cd brucelisp && $(MAKE)
 
 # PC-LISP always exits 0, so success is determined from the summary line
 # the suite prints rather than from the exit status.
@@ -103,7 +96,8 @@ repl-bl: $(BL)
 # PC-LISP's own "clean" keeps the binary; "realclean" removes it too.
 clean:
 	-$(MAKE) -C interp/src realclean
-	rm -f $(TESTOUT) $(BLOUT) $(BL) echo.o myecho
+	cd brucelisp && $(MAKE) clean
+	rm -f $(TESTOUT) $(BLOUT) echo.o myecho
 
 # ---------------------------------------------------------------------
 # Historical target, retained from the original 1987 Makefile, which read:

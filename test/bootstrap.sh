@@ -2,11 +2,12 @@
 # bootstrap.sh -- the self-hosting proof, in three rungs.
 #
 #	rung 1   bl0, built by the host C compiler, hosts the 1987 Lisp
-#	         compiler compiling bl.c into bl1
+#	         compiler compiling every brucelisp module; the system
+#	         linker joins them into bl1
 #	rung 2   bl1 -- an interpreter the compiler built -- must pass
 #	         the full Lisp suite, and must host the compiler well
 #	         enough to pass every compile-and-run test
-#	rung 3   bl1 compiles bl.c again; the assembly must be
+#	rung 3   bl1 compiles every module again; the assembly must be
 #	         byte-identical to what bl0 produced.  A compiler that
 #	         reproduces its own host exactly has nothing left to
 #	         hide behind.
@@ -20,10 +21,14 @@ WORK=${TMPDIR:-/tmp}/lisp-cc-boot.$$
 mkdir -p "$WORK" || exit 1
 trap 'rm -rf "$WORK"' 0
 
-echo "rung 1: bl0 (host cc) compiles bl.c"
-TCLISP=brucelisp/bl bin/cc -S -o "$WORK/bl1.s" brucelisp/bl.c || exit 1
-cc "$WORK/bl1.s" -o "$WORK/bl1" || exit 1
-echo "        bl1: $(wc -c < "$WORK/bl1" | tr -d ' ') bytes"
+echo "rung 1: bl0 (host cc) compiles every brucelisp module"
+mkdir -p "$WORK/s1"
+for f in brucelisp/*.c; do
+	b=$(basename "$f" .c)
+	TCLISP=brucelisp/bl bin/cc -S -o "$WORK/s1/$b.s" "$f" || exit 1
+done
+cc "$WORK"/s1/*.s -lm -o "$WORK/bl1" || exit 1
+echo "        bl1: $(wc -c < "$WORK/bl1" | tr -d ' ') bytes from $(ls "$WORK/s1" | wc -l | tr -d ' ') modules"
 
 echo "rung 2a: bl1 runs the Lisp suite"
 printf '(load "test/run-tests.l")\n' | "$WORK/bl1" > "$WORK/lisp.out" 2>&1
@@ -40,14 +45,23 @@ printf '(load "test/run-maclisp.l")\n' | "$WORK/bl1" > "$WORK/ml.out" 2>&1
 grep -E 'tests run' "$WORK/ml.out" | sed 's/^/        /'
 grep -q 'FAILURES: 0' "$WORK/ml.out" || { echo "        MACLISP SUITE FAILED"; exit 1; }
 
-echo "rung 3: bl1 compiles bl.c; fixed point"
-TCLISP="$WORK/bl1" bin/cc -S -o "$WORK/bl2.s" brucelisp/bl.c || exit 1
-if cmp -s "$WORK/bl1.s" "$WORK/bl2.s"; then
-	echo "        bl1.s == bl2.s ($(wc -l < "$WORK/bl1.s" | tr -d ' ') lines, byte-identical)"
+echo "rung 3: bl1 recompiles every module; fixed point"
+mkdir -p "$WORK/s2"
+for f in brucelisp/*.c; do
+	b=$(basename "$f" .c)
+	TCLISP="$WORK/bl1" bin/cc -S -o "$WORK/s2/$b.s" "$f" || exit 1
+done
+cat "$WORK"/s1/*.s > "$WORK/all1.s"
+cat "$WORK"/s2/*.s > "$WORK/all2.s"
+if cmp -s "$WORK/all1.s" "$WORK/all2.s"; then
+	echo "        all modules byte-identical ($(wc -l < "$WORK/all1.s" | tr -d ' ') lines of assembly)"
 	echo
 	echo "BOOTSTRAP FIXED POINT REACHED"
 	exit 0
 fi
 echo "        DIVERGED:"
-diff "$WORK/bl1.s" "$WORK/bl2.s" | head -10
+for f in "$WORK"/s1/*.s; do
+	b=$(basename "$f")
+	cmp -s "$f" "$WORK/s2/$b" || echo "        $b differs"
+done
 exit 1

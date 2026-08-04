@@ -1,0 +1,56 @@
+bl - brucelisp
+
+A small Franz Lisp in K&R C, enough to run the Tiny C compiler in this
+repository, and nothing more.  The compiler returns the favour: these
+sources are written in the C it accepts, and `make bootstrap' at the
+repository root proves the circle -- the compiler builds this
+interpreter, the result passes every test and hosts the compiler, and
+recompiling through it reproduces the assembly byte for byte.
+
+	make		build bl (see Makefile for the pinned dialect)
+	make clean
+
+The layout is the usual one:
+
+	bl.h		the one structure, macros, externs
+	main.c		top level
+	eval.c		binding, application, prog, catch state
+	read.c		the reader, backquote included
+	print.c		the printer
+	alloc.c		cells, strings, the small fixnum table
+	atom.c		the oblist
+	sym.c		property lists and names
+	list.c		list and predicate subrs
+	arith.c		fixnum arithmetic
+	io.c		ports and files
+	form.c		special forms
+	error.c		err, diag, the errset escape
+	init.c		builtin tables and initialisation
+
+HISTORY.  The real BruceLisp was the lecturer's own dialect and never
+left the university; no copy is known to exist.  What the surviving
+1987 bulletin-board postings (../msgs, ../bl0) prove is implemented as
+stated: `(dtpr l) is the franzish (lisp l) or (consp l)', so lisp and
+consp are native here and dtpr is layered in ../lib/franz.l; progv
+evaluates both of its list arguments; listp is true of nil.  The
+internals -- shallow binding, longjmp for go and return, no collector
+-- are invention, in the idiom of the period.
+
+THE MACLISP SUBSET.  A useful subset, with no compatibility claim:
+read-time backquote (` , ,@ expanded into cons/append the classic
+way), *catch/*throw, funcall, assq, delq, delete, nreverse, last,
+subst, n-ary lessp/greaterp in the C; maplist, mapcan, prog1/prog2,
+sublis, sort and old-style do in ../lib/maclisp.l.  Deliberately not
+attempted: bignums, flonums, arrays, readtables beyond backquote,
+obarrays, fasl, NCOMPLR, and the PDP-10 system interface.
+
+NO GARBAGE COLLECTOR, by decision: the workload is a compiler pass
+over a bounded file; the arena stays small, the operating system
+reclaims it, and maknum ordering is trivially stable because nothing
+ever moves.
+
+Small fixnums are interned so that eq works on them; ../mkrexpr.l
+depends on it, exactly as Franz's BIBOP layout provided it in 1987.
+
+The pinned compiler flags exist because C23 removed K&R function
+definitions from the language; see the Makefile.

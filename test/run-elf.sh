@@ -27,7 +27,7 @@ trap 'rm -rf "$WORK"' 0
 pass=0
 fail=0
 
-for src in test/cc/*.c brucelisp/bl.c; do
+for src in test/cc/*.c brucelisp/*.c; do
 	name=$(basename "$src" .c)
 	cc -E -nostdinc -Iinclude -D__TINYC__ -D__linux__ -U__APPLE__ "$src" > "$WORK/$name.i"
 	printf '(load "lib/franz.l")(load (quote fst))(load (quote framework/asm))\n(a:settarget (quote linux))(c:compile "%s" "%s")\n' \
