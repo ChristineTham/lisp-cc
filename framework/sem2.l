@@ -150,11 +150,10 @@
 ; is bound by c:function in stat.l.
 (def c:chkretexpr (lambda (e)
 	(prog (s ty)
+		; return; with no value is legal K&R in any function -- the
+		; value is simply undefined -- and bl.c uses it freely.
 		(cond
-			((null e)
-				(or (eq (car c:rettype) 'void)
-					(c:error "return with no value in" c:curfn))
-				(return nil)))
+			((null e) (return nil)))
 		(and (eq (car c:rettype) 'void)
 			(c:error "return with a value from a void function"))
 		(setq s (c:exprsem e) ty (caddr s))

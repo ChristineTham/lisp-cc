@@ -95,10 +95,23 @@
 ; same level, so a=b=c groups as a=(b=c).
 
 (def c:binexpr (lambda (minprec)
-	(prog (left op p right)
+	(prog (left op p right mid)
 		(setq left (c:unary))
 	loop
 		(c:get op)
+		; EXTENSION: the conditional operator.  K&R has it and Tiny C did
+		; not -- |?| is absent from c:chartoks.  It sits between assignment
+		; (precedence 1) and || (precedence 2), groups to the right, and
+		; the middle operand is parsed at assignment level, so
+		; a ? b : c ? d : e is a ? b : (c ? d : e).
+		(cond
+			((and (eq op '|?|) (greaterp 3 minprec))
+				(setq mid (c:binexpr 1))
+				(c:get op)
+				(or (eq op '|:|)
+					(prog nil (c:unget op) (c:error "expected : in ?:")))
+				(setq left (list 'cond-expr left mid (c:binexpr 2)))
+				(go loop)))
 		(setq p (and (symbolp op) (get op 'c:prec)))
 		(cond
 			((or (null p) (lessp p minprec))

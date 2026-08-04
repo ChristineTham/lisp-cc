@@ -89,7 +89,8 @@
 
 (t:check 'c:init-completed  c:doneinit                     t)
 (t:check 'binprec-levels    (length c:binprec)             12)
-(t:check 'statform-count    (length c:statforms)           12)
+; 13 = the 12 Tiny C forms plus the goto extension
+(t:check 'statform-count    (length c:statforms)           13)
 (t:check 'prec-of-plus      (get '|+| 'c:prec)             10)
 (t:check 'prec-of-times     (get '|*| 'c:prec)             11)
 (t:check 'plus-is-left      (c:in 'c:left '|+|)            t)

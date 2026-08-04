@@ -60,7 +60,18 @@
 		(setq c:args nil c:name nil)
 		(setq i (c:item))
 		(c:declare s b i c:name)
+		; EXTENSION, not 1987: int x = f(y);  A local initialiser is
+		; sugar for an assignment at the head of the block, so that is
+		; literally what it becomes -- c:statlist picks c:linits up and
+		; prepends them as expression statements.
 		(c:get c)
+		(cond
+			((and (eq c '|=|) (eq c:where 'at-local))
+				(setq c:linits
+					(nconc c:linits
+						(ncons (list 'expr c:filename c:lineno
+							(list '|=| c:name (c:binexpr 1))))))
+				(c:get c)))
 		(cond
 			((eq c '|;|) (return t))
 			((eq c '|,|) (go loop))

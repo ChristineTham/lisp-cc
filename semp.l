@@ -21,6 +21,12 @@
 						(c:exprsem (cadr exprtree))))
 					((eq op 'cast)
 						(c:castsem (cdr exprtree)))
+					; EXTENSION, not 1987: the conditional operator.
+					((eq op 'cond-expr)
+						(c:condsem
+							(c:exprsem (cadr exprtree))
+							(c:exprsem (caddr exprtree))
+							(c:exprsem (cadddr exprtree))))
 					((eq op 'call)
 						(c:callsem (cdr exprtree)))
 					((eq op 'function)
@@ -205,6 +211,24 @@
 		(return (list nil op c:typeint
 			(cdr (c:convint left c:badcoerce))
 			(cdr (c:convint right c:badcoerce)))))))
+
+; EXTENSION, not 1987: semantics of c ? a : b.  The condition becomes a
+; boolean; the arms must agree the way assignment does -- same type, or
+; both integerish (int, char coerced, bool), or pointer against the
+; constant 0.  The result carries the common type and is never an lvalue.
+(def c:condsem (lambda (c b1 b2)
+	(prog (t1 t2 ty)
+		(setq t1 (caddr b1) t2 (caddr b2))
+		(setq ty (cond
+			((eq t1 t2) t1)
+			((and (eq (car t1) 'ptr-to) (c:null b2)) t1)
+			((and (eq (car t2) 'ptr-to) (c:null b1)) t2)
+			(t
+				(setq b1 (c:convint b1 "bad type in conditional"))
+				(setq b2 (c:convint b2 "bad type in conditional"))
+				c:typeint)))
+		(return (list nil 'cond-expr ty
+			(c:makebool (cdr c)) (cdr b1) (cdr b2))))))
 
 (def c:unsem (lambda (op expr)
 	(prog (type)

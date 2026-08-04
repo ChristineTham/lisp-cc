@@ -82,6 +82,8 @@
 	(return c:optexpr |;|)
 	(break |;|)
 	(continue |;|)
+	; EXTENSION, not 1987: goto.  K&R has it; Tiny C left it out.
+	(goto c:gotolabel |;|)
 	(|;| c:nullstat)))
 
 (setq c:statdefault '(c:cexpr |;|))
@@ -98,6 +100,8 @@
 	(return c:semmap c:chkretexpr)
 	(break c:breaksem)
 	(continue c:continuesem)
+	(goto c:semmap c:chknil)
+	(label c:semmap c:chknil c:chks)
 	(|;| c:semmap)
 	(expr c:semmap c:chkexpr)))
 

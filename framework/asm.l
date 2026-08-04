@@ -234,9 +234,27 @@
 			((memq op '(|==| |!=| |<| |>| |<=| |>=| |&&| |\|\|| |!|))
 				(a:boolval e))
 			((eq op 'call) (a:call e))
+			((eq op 'cond-expr) (a:condexpr e))
 			((memq op '(|++| |--| |post++| |post--|)) (a:incdec e))
 			((eq op '|,|) (a:val (caddr e)) (a:val (cadddr e)))
 			(t (c:error "asm: cannot generate" op)))))))
+
+;-----------------------------------------------------------------------
+; The conditional operator
+;-----------------------------------------------------------------------
+; (cond-expr T bool a b) -- a value-producing if.  Both arms end with
+; the value in x0.
+
+(def a:condexpr (lambda (e)
+	(prog (lelse lend)
+		(setq lelse (a:newlab) lend (a:newlab))
+		(a:jmpif (caddr e) lelse nil)
+		(a:val (cadddr e))
+		(a:out "	b	" lend)
+		(a:label lelse)
+		(a:val (car (cddddr e)))
+		(a:label lend)
+		(return nil))))
 
 ;-----------------------------------------------------------------------
 ; String literals
@@ -480,6 +498,32 @@
 ;-----------------------------------------------------------------------
 ; Calls
 ;-----------------------------------------------------------------------
+; THE 32/64-BIT BOUNDARY.  int is 8 bytes in this dialect, but libc was
+; compiled with 4-byte int, and AAPCS64 leaves the upper 32 bits of x0
+; UNDEFINED when a function returns a 32-bit value.  So the result of
+; getc() can arrive as 0x0000004a0000000a, and comparing it against our
+; 64-bit EOF (-1) goes wrong in ways that depend on what the callee left
+; in the register -- the worst kind of bug.
+;
+; The fix is one instruction, sxtw x0, w0, emitted after calls to
+; functions known to return C int.  The list below is that knowledge.
+; It is libc-specific by nature; extend it when a new 32-bit-returning
+; external is used.  Functions returning pointers or long (malloc,
+; fopen, strlen, strtol) must NOT be on it -- sign-extending bit 31 of
+; a heap address would destroy it.
+;
+; setjmp is the subtle member.  It cannot be wrapped in a veneer -- a
+; wrapper's frame is dead by the time longjmp fires -- but the sxtw
+; sits AFTER the bl in the caller itself, so the second return from
+; longjmp lands on the sxtw and the fix applies to both returns.
+
+(c:set 'a:ext32 '(getc fgetc getchar putc putchar fputc fputs fclose
+	fflush ungetc strcmp strncmp setjmp))
+
+(def a:fixret (lambda (name)
+	(and (c:in 'a:ext32 name)
+		(a:out "	sxtw	x0, w0"))))
+
 ; AAPCS64: the first eight arguments go in x0..x7. Each is evaluated and
 ; pushed, then popped back in reverse, so that evaluating one argument
 ; cannot clobber another.
@@ -509,7 +553,9 @@
 			(a:pop (concat 'x (sub1 i)))
 			(setq i (sub1 i)))
 		(cond
-			(direct (a:out "	bl	" (a:name (caddr fn))))
+			(direct
+				(a:out "	bl	" (a:name (caddr fn)))
+				(a:fixret (caddr fn)))
 			(t (a:pop "x9") (a:out "	blr	x9")))
 		(return nil))))
 
@@ -537,6 +583,10 @@
 				(a:label (a:caselab s))
 				(a:stat (cadddr s)))
 			((eq h 'return) (a:return s))
+			((eq h 'goto) (a:out "	b	" (a:userlab (cadddr s))))
+			((eq h 'label)
+				(a:label (a:userlab (cadddr s)))
+				(a:stat (car (cddddr s))))
 			((eq h 'break)
 				(cond
 					(a:brklab (a:out "	b	" a:brklab))
@@ -667,6 +717,20 @@
 		(return nil))))
 
 ;-----------------------------------------------------------------------
+; goto labels, per function
+;-----------------------------------------------------------------------
+
+(setq a:userlabs nil)
+
+(def a:userlab (lambda (n)
+	(prog (e)
+		(setq e (assoc n a:userlabs))
+		(cond (e (return (cdr e))))
+		(setq e (cons n (a:newlab)))
+		(setq a:userlabs (cons e a:userlabs))
+		(return (cdr e)))))
+
+;-----------------------------------------------------------------------
 ; Functions
 ;-----------------------------------------------------------------------
 
@@ -675,14 +739,22 @@
 		; (function-definition name ftype args body sem frame)
 		(setq n (cadr d) args (cadddr d) sem (nth 5 d) frame (nth 6 d))
 		(setq a:retlab (a:newlab) a:brklab nil a:contlab nil)
+		(setq a:userlabs nil)
 		(a:frame frame)
-		(a:out "	.globl	" (a:name n))
+		; static functions stay local to the file: no .globl, so the
+		; name cannot collide with anything libc exports
+		(or (eq (nth 7 d) 'static)
+			(a:out "	.globl	" (a:name n)))
 		(a:out "	.p2align	2")
 		(a:label (a:name n))
 		(a:out "	stp	x29, x30, [sp, #-16]!")
 		(a:out "	mov	x29, sp")
 		(and (greaterp a:framesize 0)
 			(a:out "	sub	sp, sp, #" a:framesize))
+		; main receives argc as a C int -- 32 bits, upper half of x0
+		; undefined.  Everything else in this world is 64-bit.
+		(and (eq n 'main) args
+			(a:out "	sxtw	x0, w0"))
 		; spill the incoming argument registers into their slots
 		(setq i 0)
 		(do ((l args (cdr l)))

@@ -40,17 +40,38 @@
 ; as a LITERAL in the do template, so it would be mistaken for a slot.
 
 (c:set 'c:formfn
-	'(c:statlist c:cexpr c:stat c:optelsepart c:const c:optexpr c:nullstat))
+	'(c:statlist c:cexpr c:stat c:optelsepart c:const c:optexpr c:nullstat
+	  c:gotolabel))
 
 (def c:nullstat (lambda nil nil))
+
+; the target of a goto
+(def c:gotolabel (lambda nil
+	(prog (c)
+		(c:get c)
+		(cond
+			((c:ident c) (return c))
+			(t (c:unget c)
+			   (c:error "expected a label after goto")
+			   (return nil))))))
 
 ;-----------------------------------------------------------------------
 ; Statements
 ;-----------------------------------------------------------------------
 
 (def c:stat (lambda nil
-	(prog (c tmpl)
+	(prog (c c2 tmpl)
 		(c:get c)
+		; a label: an identifier directly followed by a colon.  The only
+		; expression that could open this way is ?: whose next token is
+		; ? not :, so the one-token lookahead settles it, as in C.
+		(cond
+			((c:ident c)
+				(c:get c2)
+				(cond
+					((eq c2 '|:|)
+						(return (list 'label c:filename c:lineno c (c:stat))))
+					(t (c:unget c2)))))
 		(setq tmpl (and (symbolp c) (get c 'c:statform)))
 		(cond
 			(tmpl (return (c:parseform c tmpl)))
@@ -83,14 +104,21 @@
 ; body rather than to nil, so (prog (stats) ... stats ... ) silently
 ; returns fragments of its own source. Hence getstat rather than stats.
 (def c:statlist (lambda nil
-	(prog (c stats)
+	(prog (c stats c:linits)
 	getdecl
 		(c:get c)
 		(c:unget c)
+		; a typedef name opens a declaration too: FILE *f; -- the same
+		; token in statement position would be an expression, and C
+		; resolves exactly this ambiguity by the name's typedef-ness
 		(cond
-			((c:in 'c:local-decl-head-tokens c)
+			((or (c:in 'c:local-decl-head-tokens c)
+			     (and (c:ident c) (c:in 'c:typedefed c)))
 				(c:decl 'at-local)
 				(go getdecl)))
+		; declarations done: any local initialisers become the first
+		; statements of the block, in declaration order
+		(setq stats c:linits)
 	getstat
 		(c:get c)
 		(cond
@@ -269,7 +297,7 @@
 		; them before the next definition. Without this a name reused in
 		; two functions would collide.
 		(c:popscope args c:locals)
-		(return (list 'function-definition n ftype args body sem frame)))))
+		(return (list 'function-definition n ftype args body sem frame s)))))
 
 ; ((name arg <type>) ... (name local <type>) ...)
 (def c:frameof (lambda (args locals)
