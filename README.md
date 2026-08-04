@@ -2,11 +2,11 @@
 
 Three programs that prove each other:
 
-- **A K&R C compiler written in Franz Lisp** — full K&R 1978 plus the V7
-  struct extensions, generating arm64 assembly for macOS and Linux, leaning on
-  the system toolchain only below the assembly line.
-- **brucelisp**, a MacLisp-lite interpreter in thirteen files of K&R C — just
-  enough Franz/MacLisp to host the compiler, and compilable *by* the compiler.
+- **A K&R C compiler written in Bruce Lisp**, a usable subset of MacLisp —
+  full K&R 1978 plus the V7 struct extensions, generating arm64 assembly for
+  macOS and Linux, leaning on the system toolchain only below the assembly line.
+- **brucelisp**, the Bruce Lisp interpreter — thirteen files of K&R C, just
+  enough MacLisp to host the compiler, and compilable *by* the compiler.
 - **The Unix V7 C library** (Bell Labs, 1979), compiled by that compiler,
   linked into the programs it builds — including brucelisp itself.
 
@@ -111,7 +111,7 @@ library under a documented register-file convention instead), the *external*
 struct-by-value ABI, and an optimizer. [PORTING.md](PORTING.md) has the full
 catalogue of extensions and omissions.
 
-## brucelisp, a MacLisp-lite
+## brucelisp — Bruce Lisp, a usable subset of MacLisp
 
 [`brucelisp/`](brucelisp/) is the reference host: about 2,200 lines of K&R C
 in thirteen modules, laid out the way a Unix programmer would have done it in
@@ -162,7 +162,7 @@ inspection:
 |---|---|
 | `*.l`, [`msgs`](msgs), [`bl0`](bl0), [`echo.s`](echo.s) | **The 1987 coursework**, bug-fixed in place, extensions marked. The postings and the VAX warm-up exercise, untouched |
 | [`framework/`](framework/) | Reconstructions of the lecturer's course framework, plus the new arm64 `asm.l`. Deductions documented in [`framework/README.md`](framework/README.md) |
-| [`brucelisp/`](brucelisp/) | The MacLisp-lite interpreter |
+| [`brucelisp/`](brucelisp/) | The Bruce Lisp interpreter |
 | [`libv7/`](libv7/) | The V7 C library |
 | [`include/`](include/) | Five K&R headers shared verbatim with clang |
 | [`bin/cc`](bin/cc) | The v7-flavoured compiler driver |
