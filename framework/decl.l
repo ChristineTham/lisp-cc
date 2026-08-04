@@ -232,17 +232,20 @@
 					(return t)))
 			(t (c:error "INTERNAL: bad declaration context" c:where)))))))
 
-; A definition may replace a prior extern FUNCTION declaration. That
-; covers both an explicit forward declaration -- struct O *rd(); and
-; then the definition -- and the implicit one expr.l creates for a name
-; used in call position before it is defined (see msgs). Neither is a
-; redefinition in C. Data declarations are still caught.
+; A definition may replace a prior EXTERN declaration -- function or
+; data.  That covers a forward declaration and its definition, the
+; implicit extern that expr.l creates for a name called before it is
+; defined (see msgs), and the multi-file idiom where bl.h declares
+; extern int bsp; and eval.c then defines int bsp;  Redefinition of a
+; DEFINED object is still caught.
 (def c:implicitfn (lambda (old)
 	(and
 		(dtpr old)
 		(eq (car old) 'var)
-		(dtpr (caddr old))
-		(eq (car (caddr old)) 'ftn-ret))))
+		(or
+			(eq (cadr old) 'extern)
+			(and (dtpr (caddr old))
+			     (eq (car (caddr old)) 'ftn-ret))))))
 
 ; EXTENSION: K&R bitfields.  Fields pack LSB-first into 8-byte int
 ; containers; a field that will not fit, or a :0, closes the container.
