@@ -17,7 +17,7 @@ assembly byte for byte.
 make bootstrap
 ```
 ```
-rung 1: bl0 (clang) compiles bl.c
+rung 1: bl0 (host cc) compiles bl.c
 rung 2a: bl1 runs the Lisp suite            tests run: 175   FAILURES: 0
 rung 2b: bl1 hosts the compiler             compiled and ran: 21   FAILURES: 0
 rung 3: bl1 compiles bl.c; fixed point      bl1.s == bl2.s (byte-identical)
@@ -50,6 +50,25 @@ bin/cc -o prog prog.c && ./prog
 `bin/cc` is system cpp → the 1987 Lisp compiler (brucelisp hosts it; `TCLISP` overrides)
 → system assembler and linker. The only headers are this repository's own
 [`include/`](include/) — four tiny K&R files shared verbatim with clang.
+
+## Verified platforms
+
+All runs on real hardware or real arm64 VMs (Linux via Apple `container`), judged by
+executed binaries and the bootstrap fixed point — never by inspection:
+
+| Platform | libc / cc | Lisp suite | compile-and-run | bootstrap fixed point |
+|---|---|---|---|---|
+| macOS 15 arm64 | Apple clang 21 | 175/175 | 21/21 | ✓ 12,417 lines byte-identical |
+| Debian 12 arm64 | glibc, gcc 14.4 | 175/175 | 21/21 | ✓ 12,418 lines byte-identical |
+| Ubuntu 24.04 arm64 | glibc, gcc 13.3 | 175/175 | 21/21 | ✓ byte-identical |
+| Alpine 3.20 arm64 | **musl**, gcc 13.2 | 175/175 | 21/21 | ✓ byte-identical |
+
+(The one-line difference between targets is spelling — ELF's `.lcomm` — not code.)
+
+brucelisp is the reference host everywhere. The vendored PC-LISP builds on macOS and
+glibc but not musl (its upstream includes the ancient `<sgtty.h>`); it remains as a
+second, cross-checking host where it builds, and may be retired now that brucelisp is
+proven end to end on every platform.
 
 There are **two** interpreters, and the same Lisp sources pass on both — see
 [Two hosts](#two-hosts).

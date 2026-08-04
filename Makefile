@@ -80,7 +80,7 @@ test-all: test test-bl test-cc test-cc-bl test-elf
 # The self-hosting proof: the compiler builds its own interpreter, the
 # result passes every suite, and recompiling through it reproduces the
 # assembly byte for byte. See test/bootstrap.sh.
-bootstrap: all
+bootstrap: $(BL)
 	@test/bootstrap.sh
 
 repl: $(LISP)

@@ -12,6 +12,14 @@ LISP=${1:-brucelisp/bl}
 DIR=$(cd "$(dirname "$0")/.." && pwd)
 cd "$DIR" || exit 1
 
+# On Linux the native assembler IS the ELF assembler; on macOS use
+# clang's integrated one in cross mode.
+if [ "$(uname -s)" = Linux ]; then
+	ASM="cc -c"
+else
+	ASM="clang --target=aarch64-unknown-linux-gnu -c"
+fi
+
 WORK=${TMPDIR:-/tmp}/lisp-cc-elf.$$
 mkdir -p "$WORK" || exit 1
 trap 'rm -rf "$WORK"' 0
@@ -29,7 +37,7 @@ for src in test/cc/*.c brucelisp/bl.c; do
 		fail=$((fail + 1))
 		continue
 	fi
-	if clang --target=aarch64-unknown-linux-gnu -c "$WORK/$name.s" -o "$WORK/$name.o" 2> "$WORK/$name.as"; then
+	if $ASM "$WORK/$name.s" -o "$WORK/$name.o" 2> "$WORK/$name.as"; then
 		echo "  ok    $name"
 		pass=$((pass + 1))
 	else

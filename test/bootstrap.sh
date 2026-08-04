@@ -1,8 +1,8 @@
 #!/bin/sh
 # bootstrap.sh -- the self-hosting proof, in three rungs.
 #
-#	rung 1   bl0, built by clang, hosts the 1987 Lisp compiler
-#	         compiling bl.c into bl1
+#	rung 1   bl0, built by the host C compiler, hosts the 1987 Lisp
+#	         compiler compiling bl.c into bl1
 #	rung 2   bl1 -- an interpreter the compiler built -- must pass
 #	         the full Lisp suite, and must host the compiler well
 #	         enough to pass every compile-and-run test
@@ -20,7 +20,7 @@ WORK=${TMPDIR:-/tmp}/lisp-cc-boot.$$
 mkdir -p "$WORK" || exit 1
 trap 'rm -rf "$WORK"' 0
 
-echo "rung 1: bl0 (clang) compiles bl.c"
+echo "rung 1: bl0 (host cc) compiles bl.c"
 TCLISP=brucelisp/bl bin/cc -S -o "$WORK/bl1.s" brucelisp/bl.c || exit 1
 cc "$WORK/bl1.s" -o "$WORK/bl1" || exit 1
 echo "        bl1: $(wc -c < "$WORK/bl1" | tr -d ' ') bytes"
