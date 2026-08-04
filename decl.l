@@ -369,6 +369,8 @@
 			; VAX this was written for.
 			((eq ca 'float) (setq c:alignval 4) 4)
 			((eq ca 'double) (setq c:alignval 8) 8)
+			((eq ca 'unsigned) (setq c:alignval 8) 8)
+			((eq ca 'short) (setq c:alignval 2) 2)
 			((memq ca '(ftn-ret int ptr-to enum))
 				(setq c:alignval 8))
 			((setq x (get ca 'c:arraydim))

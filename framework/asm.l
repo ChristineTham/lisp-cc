@@ -155,6 +155,8 @@
 ; semantic layer guarantees every floating operand reaches here as a
 ; double -- floats exist only in storage.
 (def a:dblp (lambda (ty) (eq ty c:typedouble)))
+(def a:shortp (lambda (ty) (eq ty c:typeshort)))
+(def a:unsp (lambda (ty) (eq ty c:typeunsigned)))
 (def a:pushd (lambda nil (a:out "	str	d0, [sp, #-16]!")))
 (def a:popd  (lambda (r) (a:out "	ldr	" r ", [sp], #16")))
 
@@ -279,6 +281,7 @@
 (def a:load (lambda (ty)
 	(cond
 		((a:charp ty) (a:out "	ldrsb	x0, [x0]"))
+		((a:shortp ty) (a:out "	ldrsh	x0, [x0]"))
 		((a:dblp ty) (a:out "	ldr	d0, [x0]"))
 		(t (a:out "	ldr	x0, [x0]")))))
 
@@ -328,6 +331,20 @@
 				(a:out "	fcvt	s0, d0")
 				(a:out "	fcvt	d0, s0"))
 			((eq op 'dblassop) (a:dblassop e))
+			; short in an int context: same story as char, two bytes
+			((eq op 'rshort)
+				(cond
+					((memq (car (caddr e)) '(local arg global |->|))
+						(a:addr (caddr e))
+						(a:out "	ldrsh	x0, [x0]"))
+					(t
+						(a:val (caddr e))
+						(a:out "	sxth	x0, w0"))))
+			; unsigned value -> double value
+			((eq op 'utod)
+				(a:val (caddr e))
+				(a:out "	ucvtf	d0, x0"))
+			((eq op 'shortassop) (a:assop e))
 			; char in an int context.  When the operand is an object,
 			; fetch its byte; when it is already a value -- a call result
 			; squeezed through a (char) cast, say -- the byte is the low
@@ -343,13 +360,14 @@
 			((eq op 'sxtchar) (a:val (caddr e)))
 			((eq op '|=|) (a:assign e))
 			((eq op 'lchar) (a:assign e))
+			((eq op 'lshort) (a:assign e))
 			((eq op 'lfloat) (a:assign e))
 			((memq op '(ptrassop charassop)) (a:assop e))
 			((and (a:dblp ty)
 			      (memq op '(|+| |-| |*| |/|)))
 				(a:farith op (caddr e) (cadddr e)))
 			((memq op '(|+| |-| |*| |/| |%| |&| |\|| |^| |<<| |>>|))
-				(a:arith op (caddr e) (cadddr e)))
+				(a:arith ty op (caddr e) (cadddr e)))
 			((eq op 'ptradd) (a:ptradd ty (caddr e) (cadddr e) "	add	x0, x1, x0"))
 			((eq op 'ptrsub) (a:ptradd ty (caddr e) (cadddr e) "	sub	x0, x1, x0"))
 			((eq op 'ptrdiff) (a:ptrdiff ty (caddr e) (cadddr e)))
@@ -417,8 +435,12 @@
 ;-----------------------------------------------------------------------
 ; x1 holds the left operand, x0 the right.
 
-(def a:arith (lambda (op l r)
-	(prog nil
+; The node's type decides signedness: division, remainder and right
+; shift have unsigned forms; everything else is the same bits either
+; way (EXTENSION: K&R unsigned).
+(def a:arith (lambda (ty op l r)
+	(prog (u)
+		(setq u (a:unsp ty))
 		(a:val l)
 		(a:push)
 		(a:val r)
@@ -427,15 +449,20 @@
 			((eq op '|+|) (a:out "	add	x0, x1, x0"))
 			((eq op '|-|) (a:out "	sub	x0, x1, x0"))
 			((eq op '|*|) (a:out "	mul	x0, x1, x0"))
-			((eq op '|/|) (a:out "	sdiv	x0, x1, x0"))
+			((eq op '|/|)
+				(a:out (cond (u "	udiv	x0, x1, x0")
+				             (t "	sdiv	x0, x1, x0"))))
 			((eq op '|%|)
-				(a:out "	sdiv	x2, x1, x0")
+				(a:out (cond (u "	udiv	x2, x1, x0")
+				             (t "	sdiv	x2, x1, x0")))
 				(a:out "	msub	x0, x2, x0, x1"))
 			((eq op '|&|) (a:out "	and	x0, x1, x0"))
 			((eq op '|\||) (a:out "	orr	x0, x1, x0"))
 			((eq op '|^|) (a:out "	eor	x0, x1, x0"))
 			((eq op '|<<|) (a:out "	lsl	x0, x1, x0"))
-			((eq op '|>>|) (a:out "	asr	x0, x1, x0")))))))
+			((eq op '|>>|)
+				(a:out (cond (u "	lsr	x0, x1, x0")
+				             (t "	asr	x0, x1, x0")))))))))
 
 ; p + n scales n by the size of the element.
 ;
@@ -515,7 +542,9 @@
 		(a:pop "x1")
 		(cond
 			((eq (car e) 'lchar) (a:out "	strb	w1, [x0]"))
+			((eq (car e) 'lshort) (a:out "	strh	w1, [x0]"))
 			((a:charp ty) (a:out "	strb	w1, [x0]"))
+			((a:shortp ty) (a:out "	strh	w1, [x0]"))
 			(t (a:out "	str	x1, [x0]")))
 		(a:out "	mov	x0, x1")
 		(return nil))))
@@ -538,16 +567,24 @@
 		(a:out "	mov	x3, x0")
 		(cond
 			((eq (car e) 'charassop) (a:out "	ldrsb	x1, [x3]"))
+			((eq (car e) 'shortassop) (a:out "	ldrsh	x1, [x3]"))
 			(t (a:out "	ldr	x1, [x3]")))
 		(a:pop "x0")			; x0 = rhs
 		(cond
-			; remainder is two instructions, not one
+			; remainder is two instructions, not one; unsigned slots
+			; divide and shift the unsigned way (EXTENSION)
 			((eq op '|%=|)
-				(a:out "	sdiv	x2, x1, x0")
+				(a:out (cond ((a:unsp ty) "	udiv	x2, x1, x0")
+				             (t "	sdiv	x2, x1, x0")))
 				(a:out "	msub	x0, x2, x0, x1"))
+			((and (a:unsp ty) (eq op '|/=|))
+				(a:out "	udiv	x0, x1, x0"))
+			((and (a:unsp ty) (eq op '|>>=|))
+				(a:out "	lsr	x0, x1, x0"))
 			(t (a:out (a:assopins op))))
 		(cond
 			((eq (car e) 'charassop) (a:out "	strb	w0, [x3]"))
+			((eq (car e) 'shortassop) (a:out "	strh	w0, [x3]"))
 			(t (a:out "	str	x0, [x3]")))
 		(return nil))))
 
@@ -632,6 +669,7 @@
 		(a:out "	mov	x3, x0")
 		(cond
 			((a:charp ty) (a:out "	ldrsb	x1, [x3]"))
+			((a:shortp ty) (a:out "	ldrsh	x1, [x3]"))
 			(t (a:out "	ldr	x1, [x3]")))
 		(a:imm "x2" sz)
 		(cond
@@ -639,6 +677,7 @@
 			(t (a:out "	sub	x0, x1, x2")))
 		(cond
 			((a:charp ty) (a:out "	strb	w0, [x3]"))
+			((a:shortp ty) (a:out "	strh	w0, [x3]"))
 			(t (a:out "	str	x0, [x3]")))
 		; post forms yield the old value
 		(or pre (a:out "	mov	x0, x1"))
@@ -650,6 +689,22 @@
 ; a:jmpif branches to lab when the condition matches want (t or nil).
 ; Comparisons and && || ! are handled here so that the flags are used
 ; directly instead of being materialised and tested again.
+
+; unsigned condition codes (EXTENSION: K&R unsigned)
+(def a:ccu (lambda (op)
+	(cond
+		((eq op '|==|) "eq") ((eq op '|!=|) "ne")
+		((eq op '|<|) "lo")  ((eq op '|>|) "hi")
+		((eq op '|<=|) "ls") ((eq op '|>=|) "hs"))))
+
+(def a:ccuinv (lambda (op)
+	(cond
+		((eq op '|==|) "ne") ((eq op '|!=|) "eq")
+		((eq op '|<|) "hs")  ((eq op '|>|) "ls")
+		((eq op '|<=|) "hi") ((eq op '|>=|) "lo"))))
+
+(def a:unscmp (lambda (e)
+	(or (a:unsp (cadr (caddr e))) (a:unsp (cadr (cadddr e))))))
 
 (def a:cc (lambda (op)
 	(cond
@@ -681,7 +736,12 @@
 						(a:val (cadddr e))
 						(a:pop "x1")
 						(a:out "	cmp	x1, x0")))
-				(a:out "	b." (cond (want (a:cc op)) (t (a:ccinv op)))
+				(a:out "	b."
+					(cond
+						((a:unscmp e)
+							(cond (want (a:ccu op)) (t (a:ccuinv op))))
+						(want (a:cc op))
+						(t (a:ccinv op)))
 					"	" lab))
 			((eq op '|!|) (a:jmpif (caddr e) lab (not want)))
 			((eq op '|&&|)
@@ -727,7 +787,8 @@
 						(a:val (cadddr e))
 						(a:pop "x1")
 						(a:out "	cmp	x1, x0")))
-				(a:out "	cset	x0, " (a:cc op)))
+				(a:out "	cset	x0, "
+					(cond ((a:unscmp e) (a:ccu op)) (t (a:cc op)))))
 			(t
 				(setq lt (a:newlab) le (a:newlab))
 				(a:jmpif e lt t)
@@ -771,12 +832,44 @@
 ; cannot clobber another.
 
 (def a:call (lambda (e)
-	(prog (fn args n i direct regs ir fr)
+	(prog (fn args n i direct regs ir fr m outarea)
 		(setq fn (caddr e) args (cdddr e) n (length args))
+		; EXTENSION: more than eight integer arguments go on the stack,
+		; AAPCS64 style -- 8-byte slots at sp, the area 16-aligned.  All
+		; n arguments are pushed as usual (16 bytes apiece, first one
+		; deepest); then an outgoing area is carved BELOW them and the
+		; excess is copied down without popping, so every offset is a
+		; constant.  Mixed float/int beyond eight is not supported.
 		(cond
 			((greaterp n 8)
-				(c:error "asm: more than eight arguments not supported")
-				(setq n 8)))
+				(setq m (diff n 8))
+				(setq outarea (times 16 (quotient (add1 m) 2)))
+				(do ((l args (cdr l)))
+					((null l))
+					(and (a:dblp (cadr (car l)))
+						(c:error "asm: floating args beyond eight"))
+					(a:val (car l))
+					(a:push))
+				(a:addsub "sub" "sp" "sp" outarea)
+				(setq i 9)
+				(do () ((greaterp i n))
+					(a:out "	ldr	x9, [sp, #"
+						(sum outarea (times 16 (diff n i))) "]")
+					(a:out "	str	x9, [sp, #" (times 8 (diff i 9)) "]")
+					(setq i (add1 i)))
+				(setq i 0)
+				(do () ((greaterp i 7))
+					(a:out "	ldr	x" i ", [sp, #"
+						(sum outarea (times 16 (diff n (add1 i)))) "]")
+					(setq i (add1 i)))
+				(cond
+					((and (eq (car fn) 'global)
+					      (eq (car (cadr fn)) 'ftn-ret))
+						(a:out "	bl	" (a:name (caddr fn)))
+						(a:fixret (caddr fn)))
+					(t (c:error "asm: indirect call with stack args")))
+				(a:addsub "add" "sp" "sp" (sum outarea (times 16 n)))
+				(return nil)))
 		; Direct iff the callee's TYPE is ftn-ret. A global variable
 		; holding a function pointer also has car 'global, but its type
 		; is ptr-to ftn-ret, and branching to its address would execute
@@ -1045,6 +1138,14 @@
 			(setq s (a:slot (car l)))
 			(cond
 				((null s) (c:error "asm: no slot for parameter" (car l)))
+				; integer parameters beyond the eighth arrive on the
+				; caller's stack, just above our saved fp pair
+				((greaterp (add1 i) 8)
+					(a:out "	ldr	x9, [x29, #"
+						(sum 16 (times 8 (diff i 8))) "]")
+					(a:addsub "sub" "x10" "x29" (cadddr s))
+					(a:out "	str	x9, [x10]")
+					(setq i (add1 i)))
 				(t
 					(a:addsub "sub" "x9" "x29" (cadddr s))
 					(cond
@@ -1187,6 +1288,7 @@
 			((eq (car v) 'init-int)
 				(cond
 					((a:charp ty) (a:out "	.byte	" (cadr v)))
+					((a:shortp ty) (a:out "	.short	" (cadr v)))
 					((eq (car ty) 'float) (a:out "	.float	" (cadr v)))
 					((eq (car ty) 'double) (a:out "	.double	" (cadr v)))
 					(t (a:out "	.quad	" (cadr v)))))

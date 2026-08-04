@@ -84,6 +84,7 @@
 
 (def |c:[sem| (lambda (op left right)
 	(prog (type)
+		(setq left (c:decay left))
 		(setq type (caddr right))
 		(setq right (c:convint right "bad index expression"))
 		(setq type (caddr left))
@@ -131,6 +132,7 @@
 ; space addresses on both targets keep bit 63 clear.
 (def c:compsem (lambda (op left right)
 	(prog (ltype rtype)
+		(setq left (c:decay left) right (c:decay right))
 		(setq ltype (caddr left) rtype (caddr right))
 		(cond
 			((and (eq ltype rtype) (eq (car ltype) 'ptr-to))
@@ -140,6 +142,8 @@
 				(return (list nil op c:typebool
 					(cdr (c:convdouble left c:badcomp))
 					(cdr (c:convdouble right c:badcomp))))))
+		; note: after conversion the operand types survive in the node,
+		; and the code generator picks b.lo/b.hi when either is unsigned
 		(setq
 			left (c:convint left c:badcomp)
 			right (c:convint right c:badcomp))
@@ -147,6 +151,7 @@
 
 (def c:eqsem (lambda (op left right)
 	(prog (ltype rtype)
+		(setq left (c:decay left) right (c:decay right))
 		(setq ltype (caddr left) rtype (caddr right))
 		(or
 			(and
@@ -161,6 +166,7 @@
 
 (def |c:=sem| (lambda (op left right)
 	(prog (ltype rtype)
+		(setq right (c:decay right))
 		(setq ltype (caddr left) rtype (caddr right))
 		(or
 			(car left)
@@ -171,6 +177,14 @@
 				(and
 					(eq ltype c:typechar)
 					(setq op 'lchar ltype c:typeint)))
+			; EXTENSION: unsigned slots take any integral value bit for
+			; bit; short slots truncate on the way in like char does.
+			((eq ltype c:typeunsigned)
+				(setq right (c:convint right "illegal assignment"))
+				(setq ltype c:typeunsigned))
+			((eq ltype c:typeshort)
+				(setq right (c:convint right "illegal assignment"))
+				(setq op 'lshort ltype c:typeint))
 			; EXTENSION: floating stores.  A double slot takes the value
 			; as computed; a float slot narrows on the way in (lfloat).
 			((eq ltype c:typedouble)
@@ -203,6 +217,15 @@
 			((eq ltype c:typechar)
 				(list nil 'charassop c:typeint op (cdr left)
 					(cdr (c:convint right "illegal char assop"))))
+			; EXTENSION: short read-modify-writes like char, two bytes
+			((eq ltype c:typeshort)
+				(list nil 'shortassop c:typeint op (cdr left)
+					(cdr (c:convint right "illegal short assop"))))
+			; EXTENSION: unsigned compound assignment -- the type rides
+			; on the node so /= %= >>= pick the unsigned instructions
+			((eq ltype c:typeunsigned)
+				(list nil 'ptrassop ltype op (cdr left)
+					(cdr (c:convint right c:badcoerce))))
 			; Pointer difference
 			((and
 				(eq op '|-=|)
@@ -225,6 +248,7 @@
 
 (def c:arithsem (lambda (op left right)
 	(prog (ltype rtype)
+		(setq left (c:decay left) right (c:decay right))
 		(setq ltype (caddr left) rtype (caddr right))
 		(and (eq (car ltype) 'ptr-to) (return (cond
 			; Pointer subtraction / difference
@@ -248,9 +272,18 @@
 				(return (list nil op c:typedouble
 					(cdr (c:convdouble left c:badcoerce))
 					(cdr (c:convdouble right c:badcoerce))))))
+		; EXTENSION: if either side is unsigned the result is unsigned
+		; and division, remainder and right shift go the unsigned way --
+		; the K&R conversion rule.  The bits of + - * & | ^ << do not
+		; care.
+		(setq left (c:convint left c:badcoerce)
+		      right (c:convint right c:badcoerce))
+		(cond
+			((or (c:unsp (caddr left)) (c:unsp (caddr right)))
+				(return (list nil op c:typeunsigned
+					(cdr left) (cdr right)))))
 		(return (list nil op c:typeint
-			(cdr (c:convint left c:badcoerce))
-			(cdr (c:convint right c:badcoerce)))))))
+			(cdr left) (cdr right))))))
 
 ; EXTENSION, not 1987: semantics of c ? a : b.  The condition becomes a
 ; boolean; the arms must agree the way assignment does -- same type, or
@@ -258,6 +291,7 @@
 ; constant 0.  The result carries the common type and is never an lvalue.
 (def c:condsem (lambda (c b1 b2)
 	(prog (t1 t2 ty)
+		(setq b1 (c:decay b1) b2 (c:decay b2))
 		(setq t1 (caddr b1) t2 (caddr b2))
 		(setq ty (cond
 			((eq t1 t2) t1)
@@ -281,6 +315,11 @@
 		(return (cond
 			((and (eq op '|u&|) (car expr))
 				(list nil op (c:findtype 'ptr-to type) (cdr expr)))
+			((and (eq op '|u*|)
+			      (dtpr type)
+			      (get (car type) 'c:arraydim))
+				; *arr: the array decays first, K&R
+				(c:unsem op (c:decay expr)))
 			((and (eq op '|u*|) (eq (car type) 'ptr-to))
 				(list t '|->| (cdr type) (cdr expr) 0))
 			; EXTENSION: unary minus in double when the operand floats
@@ -294,6 +333,8 @@
 			((and (car expr) (or
 				(eq type c:typeint)
 				(eq type c:typechar)
+				(eq type c:typeshort)
+				(eq type c:typeunsigned)
 				(c:floatish type)
 				(eq (car type) 'ptr-to)))
 				; increment/decrement operators
@@ -320,7 +361,7 @@
 		(return (nconc (list nil 'call type func)
 			(mapcar '(lambda (arg)
 					(prog (s2)
-						(setq s2 (c:exprsem arg))
+						(setq s2 (c:decay (c:exprsem arg)))
 						(return (cond
 							((c:floatish (caddr s2))
 								(cdr (c:convdouble s2 "bad argument")))
@@ -397,8 +438,23 @@
 			((eq type c:typedouble) expr)
 			((eq type c:typefloat)
 				(list (car expr) 'rfloat c:typedouble (cdr expr)))
+			; EXTENSION: unsigned widens with ucvtf, not scvtf
+			((eq type c:typeunsigned)
+				(list nil 'utod c:typedouble (cdr expr)))
 			(t (list nil 'itod c:typedouble
 				(cdr (c:convint expr errmsg)))))))))
+
+; EXTENSION: array-to-pointer decay in every rvalue context, the K&R
+; rule.  The 1987 code decayed identifiers only, in c:identsem; member
+; and subscripted arrays kept their array type and could not be passed
+; or subscripted further.
+(def c:decay (lambda (sem)
+	(prog (ty)
+		(setq ty (caddr sem))
+		(return (cond
+			((and (dtpr ty) (get (car ty) 'c:arraydim))
+				(list nil '|u&| (c:findtype 'ptr-to (cdr ty)) (cdr sem)))
+			(t sem))))))
 
 (def c:convint (lambda (expr errmsg)
 	(prog (type)
@@ -411,6 +467,12 @@
 			((eq type c:typeint) expr)
 			((eq type c:typechar) (c:rchar expr))
 			((eq type c:typebool) (c:btoi expr))
+			; EXTENSION: unsigned passes through with its type intact --
+			; the bits are the same; only operator selection differs and
+			; the code generator keys that off the type.  short reads
+			; promote to int like char.
+			((eq type c:typeunsigned) expr)
+			((eq type c:typeshort) (c:rshort expr))
 			; EXTENSION: double narrows by truncation toward zero, the
 			; K&R rule; a float object is read, widened, then truncated
 			((eq type c:typedouble)
@@ -437,6 +499,13 @@
 			((eq type c:typechar)
 				(list '|!=| c:typebool (cdr (c:rchar (cons nil expr)))
 					(list 'integer c:typeint 0)))
+			; EXTENSION: unsigned and short conditions are integral
+			((eq type c:typeunsigned)
+				(list '|!=| c:typebool expr
+					(list 'integer c:typeint 0)))
+			((eq type c:typeshort)
+				(list '|!=| c:typebool (cdr (c:rshort (cons nil expr)))
+					(list 'integer c:typeint 0)))
 			; EXTENSION: a floating condition compares against 0.0
 			((c:floatish type)
 				(list '|!=| c:typebool
@@ -446,6 +515,13 @@
 
 (def c:rchar (lambda (expr)
 	(list nil 'rchar c:typeint (cdr expr))))
+
+; EXTENSION: short reads promote to int, exactly as char does
+(def c:rshort (lambda (expr)
+	(list nil 'rshort c:typeint (cdr expr))))
+
+; is this an integer-family type once promoted?
+(def c:unsp (lambda (ty) (eq ty c:typeunsigned)))
 
 (def c:btoi (lambda (expr)
 	(rplaca (cddr expr) c:typeint)

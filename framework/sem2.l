@@ -156,7 +156,7 @@
 			((null e) (return nil)))
 		(and (eq (car c:rettype) 'void)
 			(c:error "return with a value from a void function"))
-		(setq s (c:exprsem e) ty (caddr s))
+		(setq s (c:decay (c:exprsem e)) ty (caddr s))
 		; c:bool counts as an integer here: return a == b; is ordinary C.
 		(or
 			(eq ty c:rettype)

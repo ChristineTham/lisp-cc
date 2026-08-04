@@ -452,17 +452,25 @@
 ; The scanner proper
 ;-----------------------------------------------------------------------
 
-; Fold a run of type synonyms into a single int, so that
-; "unsigned long h" reaches the parser as "int h".
+; Fold a run of type words into one base type: "unsigned long int" is
+; unsigned, "long int" is int, "short int" is short.
 (def c:foldsyn (lambda (tk)
-	(prog (nx)
-		(and (null (memq tk c:typesynonyms)) (return tk))
+	(prog (nx best)
+		(and (null (memq tk '(long signed unsigned short)))
+			(return tk))
+		(setq best (cond
+			((eq tk 'unsigned) 'unsigned)
+			((eq tk 'short) 'short)
+			(t 'int)))
 	loop
 		(setq nx (c:scan1))
 		(cond
-			((memq nx c:typesynonyms) (go loop))
-			((eq nx 'int) (go loop))
-			(t (c:unget nx) (return 'int))))))
+			((eq nx 'unsigned) (setq best 'unsigned) (go loop))
+			((and (eq nx 'short) (not (eq best 'unsigned)))
+				(setq best 'short)
+				(go loop))
+			((memq nx '(long signed int short)) (go loop))
+			(t (c:unget nx) (return best))))))
 
 (def c:scan (lambda nil
 	(prog (ch)
@@ -577,19 +585,18 @@
 
 ; float and double added as EXTENSIONS: K&R has them, Tiny C did not.
 ; c:init builds c:typefloat and c:typedouble from this list unchanged.
-(setq c:base-types '(char int void float double))
+(setq c:base-types '(char int void float double unsigned short))
 (setq c:storage-classes '(extern static register typedef))
 (setq c:keywords '(char int void float double extern static register typedef
 	struct union enum sizeof if else while do for switch
 	case default return break continue long unsigned short signed))
 
-; long, unsigned, short and signed are accepted and mapped to int. On
-; this target int is already the machine word, so long IS int; and Tiny C
-; has no notion of signedness, so unsigned is int too. They are mapped
-; rather than added to c:base-types because semp.l compares types with
-; eq -- a distinct (long) type would be incompatible with (int)
-; everywhere, which is not what C means.
-(setq c:typesynonyms '(long unsigned short signed))
+; long and signed fold to int -- on this target int IS the machine word,
+; so K&R's long >= int holds with equality.  unsigned and short are REAL
+; types now: unsigned selects udiv/lsr/unsigned-compare, short is a
+; 16-bit storage width.  Runs like "unsigned long int" collapse to the
+; strongest word present.
+(setq c:typesynonyms '(long signed))
 (setq c:chartoks c:punctuators)
 
 (setq c:binprec '(

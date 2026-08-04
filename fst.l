@@ -24,7 +24,7 @@
 
 ; float and double added as EXTENSIONS: K&R has them, Tiny C did not.
 ; c:init builds c:typefloat and c:typedouble from this list unchanged.
-(setq c:base-types '(char int void float double))
+(setq c:base-types '(char int void float double unsigned short))
 (setq c:storage-classes '(extern static register typedef))
 
 (setq c:chartoks '(|!| |!=| |%| |%=| |&| |&&| |&=| |(| |)|

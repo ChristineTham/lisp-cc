@@ -173,6 +173,14 @@
 						(nconc c:globals
 							(ncons (list n s c:curtype c:initval)))))
 				t)
+			; EXTENSION: extern declarations and function declarations at
+			; block scope refer to file-scope objects -- they get no frame
+			; slot, and vanish silently if the name is already known.
+			((and (eq c:where 'at-local)
+			      (or (eq s 'extern) (eq (car c:curtype) 'ftn-ret)))
+				(or (get n 'c:global)
+					(c:defn n 'c:global (list 'var 'extern c:curtype)))
+				t)
 			((eq c:where 'at-local)
 				(c:defn n 'c:local (list 'local c:curtype c:localoff))
 				(setq c:localoff
@@ -362,6 +370,9 @@
 			; EXTENSION: K&R floating types
 			((eq ca 'float) (setq c:alignval 4) 4)
 			((eq ca 'double) (setq c:alignval 8) 8)
+			; EXTENSION: unsigned is int-sized; short is a 16-bit width
+			((eq ca 'unsigned) (setq c:alignval 8) 8)
+			((eq ca 'short) (setq c:alignval 2) 2)
 			((memq ca '(ftn-ret int ptr-to enum)) (setq c:alignval 8) 8)
 			((setq x (get ca 'c:arraydim))
 				(times x (c:sizeof (cdr typ))))

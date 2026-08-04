@@ -167,7 +167,7 @@
 ; expression's type, which is not known until semantic analysis. Only the
 ; parenthesised type form and a bare identifier are supported.
 (def c:sizeofexpr (lambda nil
-	(prog (c nx ty)
+	(prog (c nx ty c2)
 		(c:get c)
 		(cond
 			((eq c '|(|)
@@ -180,14 +180,22 @@
 						(return (c:sizeof ty)))
 					(t (c:unget c))))
 			(t (c:unget c)))
-		; sizeof <identifier>
+		; sizeof <identifier> gives the DECLARED type, so an array is
+		; its whole size, not the pointer it decays to -- unless postfix
+		; operators follow, in which case it is a general expression.
 		(c:get c)
 		(cond
 			((and (c:ident c) (setq ty (c:identtype c)))
-				(return (c:sizeof ty)))
-			(t (c:unget c)
-			   (c:error "sizeof needs a type name or a declared identifier")
-			   (return 0))))))
+				(c:get c2)
+				(c:unget c2)
+				(cond
+					((not (memq c2 '(|[| |.| |->| |(|)))
+						(return (c:sizeof ty))))
+				(c:unget c))
+			(t (c:unget c)))
+		; EXTENSION: sizeof any unary-expression -- analyse it for its
+		; type; nothing is evaluated because nothing is emitted
+		(return (c:sizeof (caddr (c:exprsem (c:unary))))))))
 
 (def c:identtype (lambda (i)
 	(prog (d)
