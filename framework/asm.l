@@ -345,6 +345,27 @@
 				(a:val (caddr e))
 				(a:out "	ucvtf	d0, x0"))
 			((eq op 'shortassop) (a:assop e))
+			; bitfields: read with sign-extract, write by insert
+			; (nil fieldref T base coff boff w)
+			((eq op 'fieldref)
+				(a:val (caddr e))
+				(a:addsub "add" "x0" "x0" (cadddr e))
+				(a:out "	ldr	x0, [x0]")
+				(a:out "	sbfx	x0, x0, #" (car (cddddr e))
+					", #" (cadr (cddddr e))))
+			; (nil lfield T base coff boff w rhs)
+			((eq op 'lfield)
+				(a:val (caddr (cddddr e)))	; rhs value
+				(a:push)
+				(a:val (caddr e))		; base pointer
+				(a:addsub "add" "x3" "x0" (cadddr e))
+				(a:out "	ldr	x1, [x3]")
+				(a:pop "x0")
+				(a:out "	bfi	x1, x0, #" (car (cddddr e))
+					", #" (cadr (cddddr e)))
+				(a:out "	str	x1, [x3]")
+				(a:out "	sbfx	x0, x1, #" (car (cddddr e))
+					", #" (cadr (cddddr e))))
 			; char in an int context.  When the operand is an object,
 			; fetch its byte; when it is already a value -- a call result
 			; squeezed through a (char) cast, say -- the byte is the low

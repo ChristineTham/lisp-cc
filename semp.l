@@ -121,6 +121,13 @@
 				(eq (car ltype) 'ptr-to)
 				(eq (cdr ltype) (car rmem)))
 			(c:error "bad accessing of aggregate member"))
+		; EXTENSION: a bitfield member becomes a fieldref -- base,
+		; container offset, bit offset, width -- read with sbfx and
+		; written with bfi, never addressed.
+		(cond
+			((and (dtpr (cadr rmem)) (eq (car (cadr rmem)) 'c:bitfield))
+				(return (list t 'fieldref c:typeint left (caddr rmem)
+					(caddr (cadr rmem)) (cadr (cadr rmem))))))
 		(return (list t '|->| (cadr rmem) left (caddr rmem))))))
 
 (def c:boolsem (lambda (op left right)
@@ -171,6 +178,13 @@
 		(or
 			(car left)
 			(c:error "bad L-value in assignment"))
+		; EXTENSION: storing into a bitfield is a read-modify-write
+		(cond
+			((eq (cadr left) 'fieldref)
+				(setq right (c:convint right "illegal bitfield store"))
+				(return (nconc (list nil 'lfield c:typeint)
+					(cddr (cdr left))
+					(ncons (cdr right))))))
 		(cond
 			((or (eq ltype c:typeint) (eq ltype c:typechar))
 				(setq right (c:convint right "illegal assignment"))
@@ -204,6 +218,12 @@
 			(car left)
 			(c:error "bad L-value in assop"))
 		(return (cond
+			; EXTENSION: compound assignment on a bitfield desugars to
+			; field = field op rhs.  The base address computation is
+			; evaluated twice; none of our bases have side effects.
+			((eq (cadr left) 'fieldref)
+				(|c:=sem| '|=| left
+					(c:arithsem (c:assop2op op) left right)))
 			; EXTENSION: d += x and friends, in double; a float lvalue
 			; narrows on the store.  Only + - * / make sense.
 			((c:floatish ltype)
@@ -245,6 +265,16 @@
 				(list nil op ltype (cdr left) (cdr
 					(c:convint right c:badcoerce))))
 			(t (c:error "illegal assop L-value")))))))
+
+; += -> + and so on, for the bitfield desugar
+(def c:assop2op (lambda (op)
+	(cond
+		((eq op '|+=|) '|+|) ((eq op '|-=|) '|-|)
+		((eq op '|*=|) '|*|) ((eq op '|/=|) '|/|)
+		((eq op '|%=|) '|%|) ((eq op '|&=|) '|&|)
+		((eq op '|\|=|) '|\||) ((eq op '|^=|) '|^|)
+		((eq op '|<<=|) '|<<|) ((eq op '|>>=|) '|>>|)
+		(t (c:error "bad assop" op) '|+|))))
 
 (def c:arithsem (lambda (op left right)
 	(prog (ltype rtype)
@@ -330,6 +360,16 @@
 				(list nil op c:typeint (cdr (c:convint expr c:badcoerce))))
 			((eq op '|!|)
 				(list nil op c:typebool (c:makebool (cdr expr))))
+			; EXTENSION: ++/-- on a bitfield desugars like the assops;
+			; the result is the new value (pre semantics; the parser
+			; routes post forms here too, with post-value semantics
+			; sacrificed for fields -- noted in PORTING.md)
+			((eq (cadr expr) 'fieldref)
+				(|c:=sem| '|=| expr
+					(c:arithsem
+						(cond ((memq op '(|++| |post++|)) '|+|) (t '|-|))
+						expr
+						(list nil 'integer c:typeint 1))))
 			((and (car expr) (or
 				(eq type c:typeint)
 				(eq type c:typechar)

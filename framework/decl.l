@@ -59,7 +59,16 @@
 	loop
 		(setq c:args nil c:name nil)
 		(setq i (c:item))
+		; EXTENSION: a bitfield -- name : width, or : width for padding
+		; -- inside an aggregate only
+		(c:get c)
+		(cond
+			((and (eq c '|:|) (eq c:where 'in-agg))
+				(c:declarefield s b i c:name (c:const))
+				(go donedecl))
+			(t (c:unget c)))
 		(c:declare s b i c:name)
+	donedecl
 		; EXTENSION, not 1987: int x = f(y);  A local initialiser is
 		; sugar for an assignment at the head of the block, so that is
 		; literally what it becomes -- c:statlist picks c:linits up and
@@ -198,6 +207,8 @@
 			; c:alignval as a side effect, so it must run first.
 			((eq c:where 'in-agg)
 				(prog (sz)
+					; an ordinary member closes any open bitfield container
+					(setq c:bitpos -1)
 					(setq sz (c:sizeof c:curtype))
 					(cond
 						((eq aggtype 'struct)
@@ -232,6 +243,44 @@
 		(eq (car old) 'var)
 		(dtpr (caddr old))
 		(eq (car (caddr old)) 'ftn-ret))))
+
+; EXTENSION: K&R bitfields.  Fields pack LSB-first into 8-byte int
+; containers; a field that will not fit, or a :0, closes the container.
+; A named field's member entry is (aggname (c:bitfield width bitoff)
+; containeroffset) -- the (c:bitfield ...) sitting in type position is
+; the flag |c:->sem| dispatches on.  Address-of a field is impossible
+; because fieldref never becomes an addressable object.
+(def c:declarefield (lambda (s b i n w)
+	(prog nil
+		(and i (c:error "a bitfield cannot have type modifiers"))
+		(or (memq b '(int unsigned))
+			(c:error "bitfields must be int or unsigned"))
+		(and (eq aggtype 'union)
+			(c:error "bitfields in a union are not supported"))
+		(cond
+			((zerop w)
+				(setq c:bitpos -1)
+				(return t))
+			((or (lessp w 0) (greaterp w 64))
+				(c:error "bad bitfield width" w)
+				(return t)))
+		(cond
+			((or (lessp c:bitpos 0) (greaterp (sum c:bitpos w) 64))
+				(setq c:offset (c:align c:offset 0 8))
+				(setq c:bitbase c:offset)
+				(setq c:offset (sum c:offset 8))
+				(setq c:bitpos 0)
+				(setq c:structalign (max c:structalign 8))))
+		(cond
+			(n
+				(c:defn n 'c:member
+					(list c:aggname (list 'c:bitfield w c:bitpos) c:bitbase))
+				(setq c:memberlist
+					(nconc c:memberlist
+						(ncons (list n (list 'c:bitfield w c:bitpos)
+							c:bitbase))))))
+		(setq c:bitpos (sum c:bitpos w))
+		(return t))))
 
 (def c:defn (lambda (n p v)
 	(cond
@@ -312,7 +361,9 @@
 ; aggtype is read as a free variable here and in c:declare above; it is
 ; bound by c:agg, this function's caller.
 (def parseagg (lambda (aggname)
-	(prog (aggelab c:aggname c:offset c:structalign c c:memberlist)
+	(prog (aggelab c:aggname c:offset c:structalign c c:memberlist
+	       c:bitpos c:bitbase)
+		(setq c:bitpos -1)		; no bitfield container open
 		(setq
 			aggelab (concat 'c: aggtype 'elab)
 			c:aggname (def-agg-enum aggtype aggname)
