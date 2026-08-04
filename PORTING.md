@@ -13,16 +13,25 @@ fix genuine defects — see [Bugs fixed](#bugs-fixed-in-the-1987-sources).
 ## Approach
 
 Rather than translate the compiler to a modern Lisp, the *interpreter* was
-brought to the compiler. [`interp/`](interp/) vendors **PC-LISP**, a Franz
-Lisp dialect that builds on current Linux, macOS and Windows —
-see [`interp/PROVENANCE.md`](interp/PROVENANCE.md) for why that choice and
-not the original Franz Lisp Opus 38.
+brought to the compiler — twice. First **PC-LISP**, a Franz Lisp dialect
+that builds on current Linux, macOS and Windows, was vendored under
+`interp/` (its `PROVENANCE.md` recorded why that choice and not the
+original Franz Lisp Opus 38, which targets vax, tahoe and 68k only). Then
+[`brucelisp/`](brucelisp/) was written from scratch, and once it was proven
+end to end — every suite, the bootstrap fixed point, four platforms —
+PC-LISP had done its job and was removed. Git history keeps all of it;
+this file keeps the porting record, so the PC-LISP observations below are
+in the present tense they were written in.
 
-Nothing was rewritten to suit the new host: the only edits to 1987 files are
+Nothing was rewritten to suit either host: the only edits to 1987 files are
 bug fixes, each commented at the site, plus one backquote that PC-LISP's
 reader cannot parse.
 
 ## What PC-LISP already provides
+
+*(The record of probing the first host. Every property in this table was
+then matched by brucelisp, which is what made it a genuine second
+opinion.)*
 
 These were verified by probing the interpreter, not assumed. The ones that
 would have been fatal if missing:
@@ -91,10 +100,10 @@ Two subtleties, both exercised by the test suite:
 
 ### `maknum`
 
-Added as a C builtin rather than shimmed, because it returns an object's
-machine address and cannot be written in Lisp. See
-[`interp/PROVENANCE.md`](interp/PROVENANCE.md) for the implementation and
-the GC-stability argument.
+Added to PC-LISP as a C builtin rather than shimmed, because it returns an
+object's machine address and cannot be written in Lisp (brucelisp simply
+has it). The vendored implementation and the GC-stability argument are in
+git history with the rest of `interp/`.
 
 ### `load`
 

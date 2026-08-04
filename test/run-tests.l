@@ -1,7 +1,7 @@
-; Test suite for the 1987 Tiny C front end running under PC-LISP
+; Test suite for the 1987 Tiny C front end
 ;
 ; Run with:	make test
-; or:		echo '(load "test/run-tests.l")(exit)' | interp/src/pc-lisp
+; or:		echo '(load "test/run-tests.l")' | brucelisp/bl
 ;
 ; This exercises the parts of the compiler that do not depend on the
 ; missing course framework (c.l, expr.l, stat.l, sem2.l, asm.l): the

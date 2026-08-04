@@ -1,6 +1,6 @@
-; Boot the Tiny C front end under PC-LISP.
+; Boot the Tiny C front end, for `make repl` under brucelisp.
 ;
-; Used by `make repl`. Loads the Franz compatibility prelude, then the
+; Loads the Franz compatibility prelude, then the
 ; 1987 driver fst.l, which pulls in type.l and semp.l and runs c:init to
 ; build all the token, precedence and semantic dispatch tables.
 ;
@@ -11,7 +11,7 @@
 (load 'fst)
 
 (terpr)
-(princ "Tiny C front end loaded (1987 sources, PC-LISP host).") (terpr)
+(princ "Tiny C front end loaded (1987 sources, brucelisp host).") (terpr)
 (terpr)
 (princ "Compile a file:") (terpr)
 (princ "  (c:open 'foo.c) (c:xdefns) (c:close)") (terpr)
@@ -21,8 +21,9 @@
 (terpr)
 (princ "Individual phases:") (terpr)
 ; NOTE: the vertical bars below are backslash-escaped. PC-LISP's scanner
-; treats an unescaped | as a symbol delimiter even inside a double-quoted
-; string, which silently truncates the literal. See PORTING.md.
+; (the retired first host) treated an unescaped | as a symbol delimiter
+; even inside a double-quoted string, silently truncating the literal;
+; the escaped form reads identically everywhere. See PORTING.md.
 (princ "  (c:opens \"a + b * c\") (c:expr)          parse an expression") (terpr)
 (princ "  (c:exprsem '(\|+\| 1 2))                  analyse one") (terpr)
 (princ "  (c:opens \"if (a) b = 1;\") (c:stat)      parse a statement") (terpr)

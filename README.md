@@ -32,13 +32,11 @@ BOOTSTRAP FIXED POINT REACHED
 ## Quick start
 
 ```bash
-make             # build both interpreters (seconds, needs only a C compiler)
-make test        # 175 Lisp tests on PC-LISP
-make test-bl     # the same 175 on brucelisp
+make             # build brucelisp (seconds, needs only a C compiler)
+make test        # 175 Lisp tests
 make test-cc     # compile C to arm64, link with the system toolchain, RUN it
-make test-cc-bl  # the same, hosted on brucelisp
 make test-elf    # every program compiled for Linux/arm64 and assembled
-make test-ml     # the MacLisp-flavoured subset, on brucelisp
+make test-ml     # the MacLisp-flavoured subset
 make bootstrap   # the compiler compiles its own interpreter; fixed point
 make test-all    # everything above except bootstrap
 make repl        # interactive session with the compiler front end loaded
@@ -68,13 +66,11 @@ executed binaries and the bootstrap fixed point — never by inspection:
 
 (The one-line difference between targets is spelling — ELF's `.lcomm` — not code.)
 
-brucelisp is the reference host everywhere. The vendored PC-LISP builds on macOS and
-glibc but not musl (its upstream includes the ancient `<sgtty.h>`); it remains as a
-second, cross-checking host where it builds, and may be retired now that brucelisp is
-proven end to end on every platform.
-
-There are **two** interpreters, and the same Lisp sources pass on both — see
-[Two hosts](#two-hosts).
+brucelisp is the host everywhere. During development the same sources also ran on a
+second, vendored interpreter — PC-LISP, a Franz dialect in ANSI C — and every suite
+passed on both. Once brucelisp was proven end to end on every platform, PC-LISP was
+retired; git history keeps all of it. See [Two hosts](#two-hosts) for what the
+dual-host phase bought.
 
 In the REPL, compile K&R C:
 
@@ -292,7 +288,6 @@ The analyser is where Tiny C's implicit conversions become explicit:
 
 | Path | Purpose |
 |---|---|
-| [`interp/`](interp/) | Vendored PC-LISP — a Franz Lisp dialect in ANSI C. See [`interp/PROVENANCE.md`](interp/PROVENANCE.md) |
 | [`brucelisp/`](brucelisp/) | A small Franz in K&R C — thirteen modules, a Makefile and a man page, laid out as a 1984 Unix project. See [`brucelisp/README`](brucelisp/README) |
 | [`framework/`](framework/) | Reconstructions of the lecturer's missing files. See [`framework/README.md`](framework/README.md) |
 | [`lib/franz.l`](lib/franz.l) | Franz compatibility prelude: `do`, `progn`, `dtpr`, `ncons`, `symbolp`, `terpr`, `load` |
@@ -398,17 +393,14 @@ result type — exactly the information the code generator needs.
 ## How it runs now
 
 Instead of porting the compiler to a modern Lisp, the interpreter was brought to the
-compiler: [`interp/`](interp/) vendors **PC-LISP**, a BSD-licensed Franz Lisp dialect in
-ANSI C that builds on Linux, macOS and Windows. Nothing was rewritten to suit the new
-host — the only edits to 1987 files are the [bug fixes](#bugs-fixed) below.
+compiler: [`brucelisp/`](brucelisp/) hosts the 1987 sources as written. Nothing was
+rewritten to suit the host — the only edits to 1987 files are the
+[bug fixes](#bugs-fixed) below, and the few genuine Franz primitives the sources need
+beyond the C core are reinstated in [`lib/franz.l`](lib/franz.l) — `do`, `progn`,
+`dtpr`, `ncons`, `symbolp`, `terpr`.
 
-Everything Franz had that PC-LISP lacks is reinstated in
-[`lib/franz.l`](lib/franz.l) — `do`, `progn`, `dtpr`, `ncons`, `symbolp`, `terpr` — plus
-one added C builtin, `maknum`, which returns an object's machine address and so cannot be
-written in Lisp.
-
-PC-LISP fits where a modern Common Lisp would not, for three reasons that fall directly
-out of how this code is written:
+A Franz-family host fits where a modern Common Lisp would not, for three reasons that
+fall directly out of how this code is written:
 
 - **It is dynamically scoped.** `c:declare` reads `c:where`, a variable bound by its
   caller `c:decl` ([`decl.l:116`](decl.l:116)). This is pervasive, not incidental.
@@ -422,7 +414,7 @@ out of how this code is written:
 
 The original Franz Lisp Opus 38 was considered and rejected: it targets vax, tahoe and
 68k only, needs hand-written assembly for stack frames, and assumes a 32-bit address
-space. See [`interp/PROVENANCE.md`](interp/PROVENANCE.md).
+space.
 
 ### Two hosts
 
@@ -435,13 +427,21 @@ included), 121 primitives, shallow binding, no garbage collector, and
 interned small fixnums (which [`mkrexpr.l`](mkrexpr.l) turns out to require — it asks
 `(eq count 1)` on a computed number).
 
-The point is not nostalgia. The same Lisp sources — [`lib/franz.l`](lib/franz.l), the
-[reconstructed framework](framework/), the 1987 coursework — pass the same 175 tests on
-**two independent interpreters**, one vendored and one written from scratch. For a bug in
-either interpreter to hide a bug in the sources, it would have to be reproduced twice.
+The point was never nostalgia. Through development the same Lisp sources —
+[`lib/franz.l`](lib/franz.l), the [reconstructed framework](framework/), the 1987
+coursework — passed the same 175 tests on **two independent interpreters**: brucelisp,
+written from scratch, and PC-LISP, a vendored Franz dialect in ANSI C. For a bug in
+either interpreter to hide a bug in the sources, it would have had to be reproduced
+twice. Several real divergences were caught exactly this way — argument conventions in
+`arg`, `boole`'s PDP-10 opcodes, fixnum interning.
 
-Only what must be in C is in C: `do`, `progn`, `dtpr`, `ncons`, `symbolp` and `terpr` stay
-in [`lib/franz.l`](lib/franz.l), shared by both hosts.
+Once brucelisp was proven end to end — every suite, the bootstrap fixed point, four
+platforms — the second opinion had served its purpose, and PC-LISP was removed from the
+tree. Git history keeps the whole interpreter, its provenance notes and the `maknum`
+patch; [PORTING.md](PORTING.md) keeps the porting record.
+
+Only what must be in C is in C: `do`, `progn`, `dtpr`, `ncons`, `symbolp` and `terpr`
+stay in [`lib/franz.l`](lib/franz.l), host-independent Lisp then and now.
 
 ### The reconstructed framework
 
@@ -566,17 +566,21 @@ undefined — which is why the `fcc.l` + `decl.l` stack had never run at all. It
 - **`c:init` is duplicated** across [`fcc.l`](fcc.l), [`fst.l`](fst.l) and `c.l`.
   `fst.l` is the later and fuller version.
 
-## Next steps
+## What is deliberately not here
 
-The front end is complete: K&R C source goes in, a typed semantic form comes out. What
-remains is **a code generator** — `asm.l`. The 1987 target was VAX under 4.xBSD, and
-[`echo.s`](echo.s) shows the calling convention it was aiming at: a `.word` register save
-mask at each entry, arguments through `ap`, `calls` for the call sequence.
+The circle is closed — source in, running binary out, interpreter self-compiled — so
+what remains missing is missing on purpose:
 
-That is a design job rather than a recovery one, and it has a prerequisite: it means
-fixing the shape of the statement semantic forms, which [`sem2.l`](framework/sem2.l)
-currently leaves close to the parse tree. Loop entry/exit labels, continue targets and a
-switch jump table all have to be decided together with whatever consumes them.
+- **varargs** — Apple arm64 passes them on the stack; the headers simply never declare
+  `printf`, and brucelisp prints numbers by hand.
+- **The external struct-by-value ABI** — struct arguments and returns use the internal
+  V7 convention; calling an *external* function that takes or returns a struct by value
+  would need AAPCS64 aggregate classing for no user in this tree.
+- **A garbage collector** — the interpreter exists to run one program whose peak heap a
+  modern machine shrugs at; see [`brucelisp/README`](brucelisp/README).
+- **An optimizer** — every value round-trips through the stack, nothing lives in a
+  register across a statement, and that is exactly why `setjmp` needs no special
+  handling and the bootstrap is deterministic.
 
 ## Glossary of Franz Lisp primitives
 

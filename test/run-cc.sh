@@ -2,7 +2,6 @@
 # run-cc.sh -- compile-and-run tests for the Tiny C compiler
 #
 #	test/run-cc.sh brucelisp/bl
-#	test/run-cc.sh interp/src/pc-lisp
 #
 # Each test/cc/*.c goes through the full bin/cc pipeline -- system cpp,
 # the 1987 compiler under the given Lisp, system assembler and linker --

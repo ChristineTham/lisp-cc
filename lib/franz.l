@@ -1,13 +1,17 @@
-; Franz Lisp compatibility prelude for PC-LISP
+; Franz Lisp compatibility prelude
 ;
 ; The 1987 sources in this repository were written for Franz Lisp (Opus 38)
-; and for BruceLisp, the lecturer's Franz-compatible dialect. PC-LISP is a
-; Franz Lisp dialect too, but it is not complete: it omits a handful of
-; primitives that this compiler relies on. This file supplies them.
+; and for BruceLisp, the lecturer's Franz-compatible dialect. This file
+; supplies the handful of primitives the compiler relies on that a host
+; may lack, and the load-path aliases; brucelisp keeps only what must be
+; in C in C, so several of these stay live.  (It was first written for
+; PC-LISP, a vendored second host retired once brucelisp was proven end
+; to end; the PC-LISP-shaped comments below record why things are the
+; way they are.  Git history has the whole interpreter.)
 ;
 ; Everything here is a genuine Franz Lisp primitive being reinstated -- none
 ; of it is new invention. Semantics follow The Franz Lisp Manual (1983), a
-; copy of which is in interp/Franz_Lisp_July_1983.pdf.
+; copy of which is in doc/Franz_Lisp_July_1983.pdf.
 ;
 ; Load this before any of the compiler sources.
 ;

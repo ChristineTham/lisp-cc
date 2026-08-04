@@ -4,10 +4,11 @@
 ; brucelisp provides the C-level pieces (funcall, assq, delq, delete,
 ; nreverse, last, subst, *catch/*throw, n-ary lessp/greaterp, and a
 ; read-time backquote); this file adds what is comfortably expressed in
-; Lisp, and defines portable fallbacks so the same code runs under
-; PC-LISP, which lacks some of the C-level ones.
+; Lisp, and defines portable fallbacks (getd-guarded) so the file does
+; not depend on any one host's C level -- a habit from when the retired
+; PC-LISP ran this code too.
 ;
-; Deliberately absent, and why, in brucelisp/README.md: bignums,
+; Deliberately absent, and why, in brucelisp/README: bignums,
 ; flonums, arrays, readtables, fasl, and a garbage collector.
 
 ;-----------------------------------------------------------------------
