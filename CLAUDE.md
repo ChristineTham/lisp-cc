@@ -13,6 +13,15 @@ HISTORY.md the story, PORTING.md the catalogue of extensions/omissions,
 framework/README.md the reconstruction evidence. arm64 only (macOS Mach-O and
 Linux ELF); everything is judged by executed binaries, never by inspection.
 
+## Project automation (.claude/)
+
+`/gate [local|linux|all]` runs the verification ritual; `/v7-port <cmd>`
+walks the whole vendor-a-V7-command workflow; the `period-reviewer` agent
+checks diffs for anachronisms before commits. Two hooks are live: editing
+any `*.l` injects the stale-artifact reminder (make does not track the
+compiler), and editing vendored 1979 sources under libv7/ or v7cmd/ asks
+for confirmation of the verbatim policy.
+
 ## Commands
 
 ```bash
