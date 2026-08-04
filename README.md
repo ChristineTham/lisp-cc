@@ -36,6 +36,7 @@ make test-bl     # the same 175 on brucelisp
 make test-cc     # compile C to arm64, link with the system toolchain, RUN it
 make test-cc-bl  # the same, hosted on brucelisp
 make test-elf    # every program compiled for Linux/arm64 and assembled
+make test-ml     # the MacLisp-flavoured subset, on brucelisp
 make bootstrap   # the compiler compiles its own interpreter; fixed point
 make test-all    # everything above except bootstrap
 make repl        # interactive session with the compiler front end loaded
@@ -164,10 +165,18 @@ preserved as a comment in the current [`Makefile`](Makefile).
   casts, calls, `.`, `->`, `[]`, `sizeof`
 
 Notably absent *in 1987*: `float`/`double`, `long`/`short`/`unsigned`, `goto`, the
-ternary `?:`, and the preprocessor (delegated to `/lib/cpp`, see [`fst.l:2`](fst.l:2)).
-All but floats have since been added as marked extensions — see
-[PORTING.md](PORTING.md#the-kr-extensions); the preprocessor is still delegated, now to
-the system `cpp` via [`bin/cc`](bin/cc), exactly in the 1987 spirit.
+ternary `?:`, bitfields, and the preprocessor (delegated to `/lib/cpp`, see
+[`fst.l:2`](fst.l:2)).
+
+**All of them have since been added as marked extensions** — the compiler now covers
+K&R 1978 plus the V7 struct-assignment extension: floating point (all arithmetic in
+double, constants carried as text to the assembler), real `unsigned` (udiv/lsr/b.lo),
+16-bit `short`, signed bitfields (`sbfx`/`bfi`), array decay in every rvalue context,
+`sizeof` of arbitrary expressions, twelve-plus arguments, and whole-struct assignment.
+See [PORTING.md](PORTING.md#the-kr-extensions). The preprocessor is still delegated,
+now to the system `cpp` via [`bin/cc`](bin/cc), exactly in the 1987 spirit. Deliberate
+omission: varargs — Apple arm64 passes them on the stack, and the headers simply never
+declare `printf`.
 
 ## Architecture
 

@@ -169,19 +169,34 @@ new work — see the README's self-hosting section for how far that now goes).
 
 ## The K&R extensions
 
-The compiler grew from Tiny C to working K&R coverage, every step demanded by real code
-and marked EXTENSION at the site: `long`/`unsigned`/`short`/`signed` folded to the 8-byte
-`int` in the scanner (they must *be* `int` — `semp.l` compares types with `eq`), calls
-through function pointers including `(*p->f)()` and dispatch tables, file-scope
-initialised data, the conditional operator, `goto` and labels, local initialisers
-desugared to assignments, relational pointer comparison, typedef names opening
-declarations, chained `case` labels, `static` linkage, and the 32/64-bit libc boundary
-(`sxtw` after calls to a named list of 32-bit-returning externals — `setjmp` proves the
-scheme, since both of its returns land on the fix-up instruction).
+The compiler grew from Tiny C to **K&R 1978 plus the V7 struct-assignment extension**,
+every step demanded by real code and marked EXTENSION at the site:
 
-Deliberately absent: floats (`bl.c` has none), struct assignment and by-value passing,
-bitfields, varargs (Apple arm64 passes them on the stack; the headers simply do not
-declare `printf`), and `#include` of *system* headers — those are ANSI and no K&R
+- **floating point** — all arithmetic in double, K&R style; `float` is a storage width
+  (`rfloat` widens on read, `lfloat` narrows on store); constants travel as *text* from
+  scanner to a `.double` literal pool the assembler parses, so the compiler never
+  computes with floats and the Lisp hosts need no flonums; AAPCS64 register classing on
+  both sides of every call
+- **unsigned** — a real type: udiv/lsr, `b.lo`-family comparisons, the K&R rule that a
+  signed operand meeting an unsigned one goes unsigned, ucvtf widening
+- **short** — 16-bit storage, ldrsh/strh, promoting to int on every read
+- **bitfields** — LSB-first packing into 8-byte containers, `sbfx` read, `bfi`
+  read-modify-write, `:0` and unnamed padding, signed fields, address-of impossible by
+  construction
+- **struct assignment** (V7, not K&R-1978) — unrolled block copy
+- **decay everywhere** — arrays become pointers in every rvalue context, so member
+  arrays pass to functions and `grid[i][j]` subscripts through
+- `long`/`signed` folded to the 8-byte `int` in the scanner; `sizeof` of arbitrary
+  expressions; twelve-plus arguments (stack-passed beyond eight per class); calls
+  through function pointers including `(*p->f)()`; initialised data walked against
+  ordered member lists; the conditional operator; `goto`; local initialisers; relational
+  pointer comparison; chained `case` labels; `static` linkage; block-scope `extern`; and
+  the 32/64-bit libc boundary (`sxtw` after a named list of 32-bit-returning externals —
+  `setjmp` proves the scheme, since both of its returns land on the fix-up instruction)
+
+Deliberately absent: **varargs** (Apple arm64 passes them on the stack; the headers
+simply never declare `printf`), struct passing/return *by value* (assignment only — even
+V7 wobbled here), and `#include` of *system* headers — those are ANSI and no K&R
 compiler can read them, which is why [`include/`](include/) exists.
 
 ## What runs
