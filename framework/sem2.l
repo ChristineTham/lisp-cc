@@ -165,10 +165,23 @@
 					(c:error "structure return type mismatch in" c:curfn))
 				(return (cdr s))))
 		; c:bool counts as an integer here: return a == b; is ordinary C.
+		; K&R also lets an integer come back from a pointer function --
+		; return(NULL) and return(0) are how v7 says no -- and, since
+		; the extension that made floating real, widening the other
+		; integral and floating types follows the assignment rules.
 		(or
 			(eq ty c:rettype)
-			(and (memq ty (list c:typeint c:typechar c:typebool))
-			     (memq c:rettype (list c:typeint c:typechar c:typebool)))
+			(and (memq ty (list c:typeint c:typechar c:typebool
+					c:typeshort c:typeunsigned))
+			     (memq c:rettype (list c:typeint c:typechar c:typebool
+					c:typeshort c:typeunsigned)))
+			(and (eq (car c:rettype) 'ptr-to)
+			     (memq ty (list c:typeint c:typechar c:typebool)))
+			(and (c:floatish c:rettype)
+			     (return (cdr (c:convdouble s c:badcoerce))))
+			(and (c:floatish ty)
+			     (memq c:rettype (list c:typeint c:typechar))
+			     (return (cdr (c:convint s c:badcoerce))))
 			(c:error "return type does not match the declaration of" c:curfn))
 		(return (cdr s)))))
 

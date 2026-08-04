@@ -173,6 +173,10 @@
 			((eq c:where 'at-outer)
 				(and (eq s 'register)
 					(c:error "register declaration at outer level"))
+				; EXTENSION: char x[] = "s" and T x[] = {...} take their
+				; dimension from the initialiser, per K&R.
+				(and c:initval
+					(setq c:curtype (c:initsize c:curtype c:initval)))
 				(c:defn n 'c:global (list 'var s c:curtype))
 				; Remember it for the code generator, which has to emit
 				; storage for every file-scope object that is defined
@@ -438,6 +442,23 @@
 						(cadr x))
 					(t (c:error ca (car x) "is undefined") 0)))
 			(t (c:error "INTERNAL: unknown type modifier" ca) 0))))))
+
+; An array declared [] with an initialiser gets its dimension from the
+; element count -- or the string length plus its NUL. Declarations
+; without an initialiser keep dimension 0 (extern char x[]; is legal
+; and sizeless, as in K&R).
+(def c:initsize (lambda (ty v)
+	(prog (d n m)
+		(setq d (get (car ty) 'c:arraydim))
+		(cond ((or (null d) (not (zerop d))) (return ty)))
+		(setq n (cond
+			((eq (car v) 'init-str)
+				(add1 (length (explode (cadr v)))))
+			((eq (car v) 'init-list) (length (cadr v)))
+			(t 1)))
+		(setq m (concat 'array-of- n))
+		(putprop m n 'c:arraydim)
+		(return (c:findtype m (cdr ty))))))
 
 ; Round old up to a multiple of align, then add inc.
 (def c:align (lambda (old inc align)

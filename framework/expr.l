@@ -445,27 +445,42 @@
 (def c:initialiser (lambda nil
 	(prog (c)
 		(c:get c)
+		(cond
+			((eq c '|{|) (return (c:initlist)))
+			((stringp c) (return (list 'init-str c))))
+		(c:unget c)
+		; Anything else is a constant expression -- fold it, the way a
+		; case label is folded -- or one of K&R's address constants:
+		; a function or array name, &name, &name[k].  V7's own libc is
+		; full of all three (data.c initialises _iob with buffer
+		; addresses and _lastbuf with &_iob[_NFILE]).
+		(return (c:initclassify (c:binexpr 1))))))
+
+(def c:initclassify (lambda (e)
+	(prog (d nm ty)
 		(return (cond
-			((eq c '|{|) (c:initlist))
-			((stringp c) (list 'init-str c))
-			((fixp c) (list 'init-int c))
-			; EXTENSION: float constants, positive and negative, still text
-			((and (dtpr c) (eq (car c) 'fconst))
-				(list 'init-fconst (cdr c)))
-			((eq c '|-|)
-				(c:get c)
-				(cond
-					((fixp c) (list 'init-int (diff 0 c)))
-					((and (dtpr c) (eq (car c) 'fconst))
-						(list 'init-fconst
-							(get_pname (implode (cons '|-| (explode (cdr c)))))))
-					(t (c:error "bad initialiser") (list 'init-int 0))))
-			((and (c:ident c)
-			      (get c 'c:global)
-			      (eq (car (get c 'c:global)) 'enum))
-				(list 'init-int (cadr (get c 'c:global))))
-			((c:ident c) (list 'init-sym c))
-			(t (c:error "bad initialiser" c) (list 'init-int 0)))))))
+			((fixp e) (list 'init-int e))
+			((and (dtpr e) (eq (car e) 'fconst))
+				(list 'init-fconst (cdr e)))
+			((and (dtpr e) (eq (car e) 'u-)
+			      (dtpr (cadr e)) (eq (car (cadr e)) 'fconst))
+				(list 'init-fconst
+					(get_pname (implode (cons '|-| (explode (cdr (cadr e))))))))
+			((and (c:ident e) (setq d (get e 'c:global)) (eq (car d) 'enum))
+				(list 'init-int (cadr d)))
+			((c:ident e) (list 'init-sym e))
+			((and (dtpr e) (eq (car e) '|u&|) (c:ident (cadr e)))
+				(list 'init-sym (cadr e)))
+			((and (dtpr e) (eq (car e) '|u&|)
+			      (dtpr (cadr e)) (eq (car (cadr e)) '|[|)
+			      (c:ident (cadr (cadr e)))
+			      (get (cadr (cadr e)) 'c:global))
+				(setq nm (cadr (cadr e)))
+				(setq ty (caddr (get nm 'c:global)))
+				(list 'init-sym-off nm
+					(times (c:foldconst (caddr (cadr e)))
+						(c:sizeof (cdr ty)))))
+			(t (list 'init-int (c:foldconst e))))))))
 
 ; NOTE: this is a separate function because a prog label may not sit
 ; inside a cond clause -- it has to be at the top level of the body.

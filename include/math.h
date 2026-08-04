@@ -16,5 +16,8 @@ extern double exp();
 extern double log();
 extern double pow();
 extern double atof();
+extern double modf();
+extern double ldexp();
+extern double frexp();
 
 #endif

@@ -432,9 +432,14 @@
 				(a:farith op (caddr e) (cadddr e)))
 			((memq op '(|+| |-| |*| |/| |%| |&| |\|| |^| |<<| |>>|))
 				(a:arith ty op (caddr e) (cadddr e)))
-			((eq op 'ptradd) (a:ptradd ty (caddr e) (cadddr e) "	add	x0, x1, x0"))
-			((eq op 'ptrsub) (a:ptradd ty (caddr e) (cadddr e) "	sub	x0, x1, x0"))
-			((eq op 'ptrdiff) (a:ptrdiff ty (caddr e) (cadddr e)))
+			((eq op 'ptradd)
+				(a:ptradd (car (cddddr e)) (caddr e) (cadddr e)
+					"	add	x0, x1, x0"))
+			((eq op 'ptrsub)
+				(a:ptradd (car (cddddr e)) (caddr e) (cadddr e)
+					"	sub	x0, x1, x0"))
+			((eq op 'ptrdiff)
+				(a:ptrdiff (car (cddddr e)) (caddr e) (cadddr e)))
 			((and (eq op 'u-) (a:dblp ty))
 				(a:val (caddr e))
 				(a:out "	fneg	d0, d0"))
@@ -534,9 +539,8 @@
 ; unchanged (semp.l:188) -- so the scaling is done in the code generator.
 ; Subscripting does not come through this path: |c:[sem| builds its own
 ; explicit multiply, so there is no double scaling.
-(def a:ptradd (lambda (ty l r ins)
-	(prog (sz)
-		(setq sz (a:elemsize ty))
+(def a:ptradd (lambda (sz l r ins)
+	(prog nil
 		(a:val l)
 		(a:push)
 		(a:val r)
@@ -548,9 +552,8 @@
 		(a:out ins)
 		(return nil))))
 
-(def a:ptrdiff (lambda (ty l r)
-	(prog (sz)
-		(setq sz (a:elemsize ty))
+(def a:ptrdiff (lambda (sz l r)
+	(prog nil
 		(a:val l)
 		(a:push)
 		(a:val r)
@@ -885,7 +888,9 @@
 ; longjmp lands on the sxtw and the fix applies to both returns.
 
 (c:set 'a:ext32 '(getc fgetc getchar putc putchar fputc fputs fclose
-	fflush ungetc strcmp strncmp setjmp))
+	fflush ungetc strcmp strncmp setjmp
+	; the fd-level calls the v7 library sits on
+	open creat close unlink isatty getpid access))
 
 (def a:fixret (lambda (name)
 	(and (c:in 'a:ext32 name)
@@ -898,14 +903,26 @@
 (def a:call (lambda (e)
 	(prog (fn args n i direct regs ir fr m outarea)
 		(setq fn (caddr e) args (cdddr e) n (length args))
+		; The two classes are counted separately, the way AAPCS64 does:
+		; fifteen arguments are still a register call if no more than
+		; eight are integer and eight floating (printf leans on this).
+		(setq ir 0 fr 0)
+		(do ((l args (cdr l)))
+			((null l))
+			(cond
+				((a:dblp (cadr (car l))) (setq fr (add1 fr)))
+				(t (setq ir (add1 ir)))))
+		(and (greaterp fr 8)
+			(c:error "asm: floating args beyond eight"))
 		; EXTENSION: more than eight integer arguments go on the stack,
 		; AAPCS64 style -- 8-byte slots at sp, the area 16-aligned.  All
 		; n arguments are pushed as usual (16 bytes apiece, first one
 		; deepest); then an outgoing area is carved BELOW them and the
 		; excess is copied down without popping, so every offset is a
-		; constant.  Mixed float/int beyond eight is not supported.
+		; constant.  Floating args together with a stack spill are not
+		; supported.
 		(cond
-			((greaterp n 8)
+			((greaterp ir 8)
 				(setq m (diff n 8))
 				(setq outarea (times 16 (quotient (add1 m) 2)))
 				(do ((l args (cdr l)))
@@ -1228,6 +1245,13 @@
 						(t (a:out "	mov	x11, x" i)))
 					(a:blockcopy "x9" "x11" (c:sizeof (caddr s)))
 					(setq i (add1 i)))
+				; a floating parameter walks d0..d7 no matter how many
+				; integer parameters came before it -- the two register
+				; files fill independently (printf leans on this)
+				((a:dblp (caddr s))
+					(a:addsub "sub" "x9" "x29" (cadddr s))
+					(a:out "	str	d" fi ", [x9]")
+					(setq fi (add1 fi)))
 				; integer parameters beyond the eighth arrive on the
 				; caller's stack, just above our saved fp pair
 				((greaterp (add1 i) 8)
@@ -1239,9 +1263,6 @@
 				(t
 					(a:addsub "sub" "x9" "x29" (cadddr s))
 					(cond
-						((a:dblp (caddr s))
-							(a:out "	str	d" fi ", [x9]")
-							(setq fi (add1 fi)))
 						((a:charp (caddr s))
 							(a:out "	strb	w" i ", [x9]")
 							(setq i (add1 i)))
@@ -1349,6 +1370,11 @@
 					(a:initval (cdr ty) (car x))
 					(setq done (add1 done)))
 				(a:zero (diff (c:sizeof ty) (times done esz))))
+			; K&R allows braces around a scalar: int x = { 1 };
+			; v7's data.c initialises _lastbuf exactly that way.
+			((and (eq (car v) 'init-list)
+			      (not (memq (car ty) '(struct union))))
+				(a:initval ty (car (cadr v))))
 			; a braced list initialising a struct or union: members in
 			; declaration order, each at its true type and offset, with
 			; explicit padding between and a zeroed tail.  For a union,
@@ -1384,6 +1410,8 @@
 					(t (a:out "	.quad	" (cadr v)))))
 			((eq (car v) 'init-str) (a:out "	.quad	" (a:strdata (cadr v))))
 			((eq (car v) 'init-sym) (a:out "	.quad	" (a:name (cadr v))))
+			((eq (car v) 'init-sym-off)
+				(a:out "	.quad	" (a:name (cadr v)) "+" (caddr v)))
 			(t (c:error "asm: bad initialiser") nil))))))
 
 ; a string used as a value needs a label in __cstring to point at
