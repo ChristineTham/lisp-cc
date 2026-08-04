@@ -156,6 +156,22 @@
 ; double -- floats exist only in storage.
 (def a:dblp (lambda (ty) (eq ty c:typedouble)))
 (def a:shortp (lambda (ty) (eq ty c:typeshort)))
+(def a:aggp (lambda (ty)
+	(and (dtpr ty) (memq (car ty) '(struct union)))))
+
+; copy sz bytes from [src] to [dst], unrolled; x10 is scratch
+(def a:blockcopy (lambda (dst src sz)
+	(prog (off)
+		(setq off 0)
+		(do () ((greaterp (sum off 8) sz))
+			(a:out "	ldr	x10, [" src ", #" off "]")
+			(a:out "	str	x10, [" dst ", #" off "]")
+			(setq off (sum off 8)))
+		(do () ((greaterp (add1 off) sz))
+			(a:out "	ldrb	w10, [" src ", #" off "]")
+			(a:out "	strb	w10, [" dst ", #" off "]")
+			(setq off (add1 off)))
+		(return nil))))
 (def a:unsp (lambda (ty) (eq ty c:typeunsigned)))
 (def a:pushd (lambda nil (a:out "	str	d0, [sp, #-16]!")))
 (def a:popd  (lambda (r) (a:out "	ldr	" r ", [sp], #16")))
@@ -269,6 +285,9 @@
 						(a:val (cadddr e))
 						(a:pop "x1")
 						(a:out "	add	x0, x1, x0"))))
+			; a struct-valued call: its value already is an address
+			; (the callee's static return buffer, V7 style)
+			((and (eq op 'call) (a:aggp (cadr e))) (a:val e))
 			; the operand of rchar is itself an object
 			((eq op 'rchar) (a:addr (caddr e)))
 			((eq op 'u&) (a:addr (caddr e)))
@@ -296,6 +315,10 @@
 		(return (cond
 			((eq op 'integer) (a:imm "x0" (caddr e)))
 			((eq op 'string) (a:strlit (caddr e)))
+			; an aggregate's value is its address: struct arguments pass
+			; the pointer, and the callee copies (EXTENSION: V7)
+			((and (memq op '(local arg global |->|)) (a:aggp ty))
+				(a:addr e))
 			((memq op '(local arg global))
 				(a:addr e)
 				(a:load ty))
@@ -1126,7 +1149,15 @@
 
 (def a:return (lambda (s)
 	(prog nil
-		(and (cadddr s) (a:val (cadddr s)))
+		(cond
+			; struct value: copy the object into the static return
+			; buffer and hand back the buffer's address
+			((and (cadddr s) (a:aggp a:rett))
+				(a:val (cadddr s))
+				(a:out "	mov	x11, x0")
+				(a:pageaddr (a:name (concat a:curfn2 '|.rv|)))
+				(a:blockcopy "x0" "x11" (c:sizeof a:rett)))
+			((cadddr s) (a:val (cadddr s))))
 		(a:out "	b	" a:retlab)
 		(return nil))))
 
@@ -1149,9 +1180,10 @@
 ;-----------------------------------------------------------------------
 
 (def a:function (lambda (d)
-	(prog (n args frame sem s i fi)
+	(prog (n args frame sem s i fi a:rett)
 		; (function-definition name ftype args body sem frame)
 		(setq n (cadr d) args (cadddr d) sem (nth 5 d) frame (nth 6 d))
+		(setq a:curfn2 n)
 		(setq a:retlab (a:newlab) a:brklab nil a:contlab nil)
 		(setq a:userlabs nil)
 		(a:frame frame)
@@ -1169,6 +1201,11 @@
 		; undefined.  Everything else in this world is 64-bit.
 		(and (eq n 'main) args
 			(a:out "	sxtw	x0, w0"))
+		; a struct-valued function returns through a static buffer,
+		; exactly as V7 did -- non-reentrant, and honestly so
+		(setq a:rett (cdr (caddr d)))
+		(and (a:aggp a:rett)
+			(a:lcomm (concat n '|.rv|) (c:sizeof a:rett)))
 		; spill the incoming argument registers into their slots.
 		; Integer and floating parameters are counted separately, as
 		; AAPCS64 assigns them: ints walk x0..x7, doubles walk d0..d7.
@@ -1179,6 +1216,18 @@
 			(setq s (a:slot (car l)))
 			(cond
 				((null s) (c:error "asm: no slot for parameter" (car l)))
+				; a struct parameter arrives as a POINTER; the callee
+				; copies it into its own slot, so mutations stay local
+				; (EXTENSION: V7 by-value semantics, callee-copy scheme)
+				((a:aggp (caddr s))
+					(a:addsub "sub" "x9" "x29" (cadddr s))
+					(cond
+						((greaterp (add1 i) 8)
+							(a:out "	ldr	x11, [x29, #"
+								(sum 16 (times 8 (diff i 8))) "]"))
+						(t (a:out "	mov	x11, x" i)))
+					(a:blockcopy "x9" "x11" (c:sizeof (caddr s)))
+					(setq i (add1 i)))
 				; integer parameters beyond the eighth arrive on the
 				; caller's stack, just above our saved fp pair
 				((greaterp (add1 i) 8)

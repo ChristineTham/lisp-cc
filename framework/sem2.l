@@ -151,12 +151,19 @@
 (def c:chkretexpr (lambda (e)
 	(prog (s ty)
 		; return; with no value is legal K&R in any function -- the
-		; value is simply undefined -- and bl.c uses it freely.
+		; value is simply undefined -- and brucelisp uses it freely.
 		(cond
 			((null e) (return nil)))
 		(and (eq (car c:rettype) 'void)
 			(c:error "return with a value from a void function"))
 		(setq s (c:decay (c:exprsem e)) ty (caddr s))
+		; EXTENSION (V7): a struct return must match exactly
+		(cond
+			((and (dtpr c:rettype)
+			      (memq (car c:rettype) '(struct union)))
+				(or (eq ty c:rettype)
+					(c:error "structure return type mismatch in" c:curfn))
+				(return (cdr s))))
 		; c:bool counts as an integer here: return a == b; is ordinary C.
 		(or
 			(eq ty c:rettype)

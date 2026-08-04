@@ -184,6 +184,12 @@ every step demanded by real code and marked EXTENSION at the site:
   read-modify-write, `:0` and unnamed padding, signed fields, address-of impossible by
   construction
 - **struct assignment** (V7, not K&R-1978) — unrolled block copy
+- **struct arguments and returns** (V7, not K&R-1978) — by value, the V7 way: an
+  aggregate value travels as its address; the *callee* copies the argument into its
+  own frame, so mutations stay local; a struct return lands in a per-function static
+  buffer `fn.rv` — faithfully non-reentrant, exactly as pcc did it.  Internal ABI
+  only: calling an *external* function that takes or returns a struct by value is
+  not supported (nothing in this repository does)
 - **decay everywhere** — arrays become pointers in every rvalue context, so member
   arrays pass to functions and `grid[i][j]` subscripts through
 - `long`/`signed` folded to the 8-byte `int` in the scanner; `sizeof` of arbitrary

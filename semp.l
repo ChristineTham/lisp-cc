@@ -211,7 +211,10 @@
 			; store is a block copy sized by the type.
 			((and (eq ltype rtype)
 			      (memq (car ltype) '(struct union)))
-				(or (car right)
+				; the source may be an object OR a struct-valued call,
+				; whose value is the address of the callee's return
+				; buffer (V7 convention: static, non-reentrant, honest)
+				(or (car right) (eq (cadr right) 'call)
 					(c:error "structure assignment needs an object"))
 				(return (list nil 'sassign ltype
 					(cdr left) (cdr right) (c:sizeof ltype))))
@@ -354,6 +357,10 @@
 		(return (cond
 			((and (eq op '|u&|) (car expr))
 				(list nil op (c:findtype 'ptr-to type) (cdr expr)))
+			; EXTENSION (V7): f().x -- the address of a struct-valued
+			; call is the value the call already produced
+			((and (eq op '|u&|) (c:aggp type) (eq (cadr expr) 'call))
+				(list nil op (c:findtype 'ptr-to type) (cdr expr)))
 			((and (eq op '|u*|)
 			      (dtpr type)
 			      (get (car type) 'c:arraydim))
@@ -477,6 +484,10 @@
 ; -- so the Lisp hosts need no flonums.
 (def c:floatish (lambda (ty)
 	(or (eq ty c:typedouble) (eq ty c:typefloat))))
+
+; EXTENSION (V7): aggregates pass and return by value
+(def c:aggp (lambda (ty)
+	(and (dtpr ty) (memq (car ty) '(struct union)))))
 
 ; Produce a double-typed form: doubles pass, float objects are read and
 ; widened (rfloat), integers are converted (itod).
