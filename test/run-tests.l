@@ -400,6 +400,25 @@
 (t:xdefns "enum col { RED, GREEN, BLUE }; ")
 (t:check 'dc-enum-first (get 'RED 'c:global)   '(enum 0))
 (t:check 'dc-enum-third (get 'BLUE 'c:global)  '(enum 2))
+(t:xdefns "enum col2 { CA, CB = 5, CC }; ")
+(t:check 'dc-enum-explicit (get 'CB 'c:global) '(enum 5))
+(t:check 'dc-enum-resumes  (get 'CC 'c:global) '(enum 6))
+
+; An enum constant IS a constant expression -- that is what makes
+; case RED: legal. c:const must fold it to its value.
+(t:check 'dc-enum-is-const
+	(prog nil (c:opens "BLUE") (return (c:const)))
+	2)
+(t:check 'dc-enum-in-const-expr
+	(prog nil (c:opens "BLUE + 1") (return (c:const)))
+	3)
+(t:check 'dc-enum-case-label
+	(prog nil
+		(c:opens "int sel; ecase() { switch (sel) { case GREEN: break; } }")
+		(setq c:errcount 0)
+		(c:xdefns)
+		(return c:errcount))
+	0)
 
 (t:xdefns "typedef char *str; str sname; ")
 (t:check 'dc-typedef      (get 'str 'c:global)   '(typedef (ptr-to char)))

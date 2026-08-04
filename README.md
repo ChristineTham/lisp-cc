@@ -20,10 +20,14 @@ make test
 ## Quick start
 
 ```bash
-make          # build the interpreter (a few seconds, needs only a C compiler)
-make test     # 170 tests against the 1987 sources
+make          # build both interpreters (seconds, needs only a C compiler)
+make test     # 175 tests on PC-LISP
+make test-bl  # the same 175 tests on brucelisp
 make repl     # interactive session with the compiler front end loaded
 ```
+
+There are **two** interpreters, and the same Lisp sources pass on both — see
+[Two hosts](#two-hosts).
 
 In the REPL, compile K&R C:
 
@@ -71,6 +75,7 @@ the real scanner:
 - [Key data structures](#key-data-structures)
 - [How it was originally run](#how-it-was-originally-run)
 - [How it runs now](#how-it-runs-now)
+- [Two hosts](#two-hosts)
 - [Bugs fixed](#bugs-fixed)
 - [Glossary of Franz Lisp primitives](#glossary-of-franz-lisp-primitives)
 
@@ -228,10 +233,11 @@ The analyser is where Tiny C's implicit conversions become explicit:
 | Path | Purpose |
 |---|---|
 | [`interp/`](interp/) | Vendored PC-LISP — a Franz Lisp dialect in ANSI C. See [`interp/PROVENANCE.md`](interp/PROVENANCE.md) |
+| [`brucelisp/`](brucelisp/) | A small Franz in K&R C, reconstructing the lecturer's own dialect. See [`brucelisp/README.md`](brucelisp/README.md) |
 | [`framework/`](framework/) | Reconstructions of the lecturer's missing files. See [`framework/README.md`](framework/README.md) |
 | [`lib/franz.l`](lib/franz.l) | Franz compatibility prelude: `do`, `progn`, `dtpr`, `ncons`, `symbolp`, `terpr`, `load` |
 | [`lib/boot.l`](lib/boot.l) | Loads the front end for `make repl` |
-| [`test/run-tests.l`](test/run-tests.l) | 170-test suite |
+| [`test/run-tests.l`](test/run-tests.l) | 175-test suite |
 | [`test/lexstub.l`](test/lexstub.l) | Token-list scanner fixture, used to drive the two expression parsers in isolation |
 | [`Makefile`](Makefile) | Build, test, REPL. Retains the original `myecho` rule |
 | [`PORTING.md`](PORTING.md) | What was supplied, what still cannot work, and why |
@@ -358,6 +364,23 @@ The original Franz Lisp Opus 38 was considered and rejected: it targets vax, tah
 68k only, needs hand-written assembly for stack frames, and assumes a 32-bit address
 space. See [`interp/PROVENANCE.md`](interp/PROVENANCE.md).
 
+### Two hosts
+
+Three of the 1987 drivers — [`cc.l`](cc.l), [`st.l`](st.l), [`rexpr.l`](rexpr.l) — were
+written not for Franz but for **BruceLisp**, the lecturer's own dialect, which never left
+the university. [`brucelisp/`](brucelisp/) reconstructs it: a small Franz in K&R C,
+about 1,600 lines and 96 primitives, with shallow binding, no garbage collector, and
+interned small fixnums (which [`mkrexpr.l`](mkrexpr.l) turns out to require — it asks
+`(eq count 1)` on a computed number).
+
+The point is not nostalgia. The same Lisp sources — [`lib/franz.l`](lib/franz.l), the
+[reconstructed framework](framework/), the 1987 coursework — pass the same 175 tests on
+**two independent interpreters**, one vendored and one written from scratch. For a bug in
+either interpreter to hide a bug in the sources, it would have to be reproduced twice.
+
+Only what must be in C is in C: `do`, `progn`, `dtpr`, `ncons`, `symbolp` and `terpr` stay
+in [`lib/franz.l`](lib/franz.l), shared by both hosts.
+
 ### The reconstructed framework
 
 The lecturer's files — `c.l`, `expr.l`, `stat.l`, `sem2.l`, `asm.l` — were never in this
@@ -389,7 +412,7 @@ Full detail in [`PORTING.md`](PORTING.md).
 
 ### Tests
 
-`make test` runs 170 tests. Beyond the original phases — type interning, both expression
+`make test` runs 175 tests. Beyond the original phases — type interning, both expression
 parsers agreeing on the same input, `semp.l`'s coercions — they cover the scanner's
 maximal munch and escapes, struct offsets and padding, a complete K&R C function compiled
 from source text to semantic form, and error recovery. All pass.

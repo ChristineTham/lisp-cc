@@ -97,6 +97,15 @@ what was wrong. The test suite has a regression for every one.
 | [fcc.l](../fcc.l) `c:init` | `setq p` with `p` unbound — the `do` bound an unused `r` | Binds `p` |
 | [fcc.l](../fcc.l) `c:statsems` | Stray literal `while` in the `do` entry; bare `nil` where `case` needs a checker | Matches `fst.l` |
 
+### A gap in the reconstruction, found by compiling real code
+
+`c:const` in [`expr.l`](expr.l) folded only literals and arithmetic, so a `case`
+label naming an enum constant — `case RED:` — was rejected as "not a constant
+expression". In C an enum constant *is* a constant expression, and
+[`decl.l`](decl.l) already records them as `(enum <value>)` on `c:global`, which
+is exactly how [semp.l:52](../semp.l:52) reads them. `c:foldconst` now resolves
+them. This was a defect in the reconstruction, not in the 1987 sources.
+
 ### Not a bug — a dialect gap
 
 `constype` at [decl.l:186](../decl.l:186) used backquote, which PC-LISP's reader does

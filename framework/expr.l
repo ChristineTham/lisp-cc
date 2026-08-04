@@ -347,11 +347,17 @@
 ; reduce to an integer is an error, which is the C rule anyway.
 
 (def c:foldconst (lambda (x)
-	(prog (op a b)
+	(prog (op a b d)
 		(and (fixp x) (return x))
+		; An enum constant is a constant expression, which is what makes
+		; case RED: legal. decl.l records them as (enum <value>) on
+		; c:global (semp.l:52 reads them the same way).
+		(cond
+			((and (c:ident x) (setq d (get x 'c:global)) (eq (car d) 'enum))
+				(return (cadr d))))
 		(cond
 			((not (dtpr x))
-				(c:error "not a constant expression")
+				(c:error "not a constant expression" x)
 				(return 0)))
 		(setq op (car x))
 		(cond

@@ -172,7 +172,7 @@ parse tree → typed semantic form. What is still absent is code generation.
 make test
 ```
 
-170 tests, all passing. They cover:
+175 tests, all passing. They cover:
 
 - the reconstructed scanner: maximal munch, octal/hex/suffixed integers,
   character escapes, `/* */` comments (and that `//` is *not* one, per K&R)
