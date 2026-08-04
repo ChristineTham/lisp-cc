@@ -1,7 +1,12 @@
 # brucelisp
 
 A small Franz Lisp in K&R C — enough to run the Tiny C compiler in this
-repository, and nothing more.
+repository, and nothing more. **The compiler returns the favour:** `bl.c` is
+written in the C the 1987 compiler accepts, and `make bootstrap` proves the
+circle — the compiler builds this interpreter, the result passes every test
+and hosts the compiler, and recompiling through it reproduces the assembly
+byte for byte. One source file, two compilers (clang and the 1987 one), one
+set of headers in [`include/`](../include/).
 
 ```bash
 make test-bl        # the same 175 tests, on this interpreter

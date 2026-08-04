@@ -8,11 +8,21 @@ analyser — written in **Franz Lisp** for *Compiler Techniques* (Computer Scien
 > Course: CSHons Compiler Techniques / Advanced Compiler Techniques, 1987
 > Original platform: Franz Lisp on a VAX running BSD Unix
 
-**It runs.** A Franz Lisp interpreter is vendored in [`interp/`](interp/), so the 1987
-sources execute on macOS and Linux:
+**It self-hosts.** The 1987 compiler now accepts K&R C, generates arm64 assembly for
+macOS and Linux, and **compiles its own interpreter**: `brucelisp/bl.c` builds under the
+compiler, the result passes every test, and recompiling through it reproduces the
+assembly byte for byte.
 
 ```bash
-make test
+make bootstrap
+```
+```
+rung 1: bl0 (clang) compiles bl.c
+rung 2a: bl1 runs the Lisp suite            tests run: 175   FAILURES: 0
+rung 2b: bl1 hosts the compiler             compiled and ran: 21   FAILURES: 0
+rung 3: bl1 compiles bl.c; fixed point      bl1.s == bl2.s (byte-identical)
+
+BOOTSTRAP FIXED POINT REACHED
 ```
 
 ---
@@ -20,14 +30,26 @@ make test
 ## Quick start
 
 ```bash
-make          # build both interpreters (seconds, needs only a C compiler)
-make test        # 175 tests on PC-LISP
-make test-bl     # the same 175 tests on brucelisp
-make test-cc     # compile C to arm64, link it, run it, check what it did
+make             # build both interpreters (seconds, needs only a C compiler)
+make test        # 175 Lisp tests on PC-LISP
+make test-bl     # the same 175 on brucelisp
+make test-cc     # compile C to arm64, link with the system toolchain, RUN it
 make test-cc-bl  # the same, hosted on brucelisp
-make test-all    # all four
+make test-elf    # every program compiled for Linux/arm64 and assembled
+make bootstrap   # the compiler compiles its own interpreter; fixed point
+make test-all    # everything above except bootstrap
 make repl        # interactive session with the compiler front end loaded
 ```
+
+Compile a C file the v7 way:
+
+```bash
+bin/cc -o prog prog.c && ./prog
+```
+
+`bin/cc` is system cpp → the 1987 Lisp compiler (brucelisp hosts it; `TCLISP` overrides)
+→ system assembler and linker. The only headers are this repository's own
+[`include/`](include/) — four tiny K&R files shared verbatim with clang.
 
 There are **two** interpreters, and the same Lisp sources pass on both — see
 [Two hosts](#two-hosts).
@@ -404,6 +426,21 @@ names survive, so writing one would be new design, not recovery.
 
 Every deduction and every place invention was needed is set out in
 [`framework/README.md`](framework/README.md).
+
+### It self-hosts
+
+The full circle, run by `make bootstrap`: clang builds `bl.c` → that interpreter hosts
+the 1987 compiler compiling `bl.c` → the **self-compiled interpreter passes all 175 Lisp
+tests and hosts the compiler through all 21 compile-and-run tests** → recompiling `bl.c`
+through it reproduces all 12,417 lines of assembly byte for byte. Determinism is by
+construction — labels from a per-compile counter, tables walked in source order — so the
+fixed point is exact, and the whole cycle takes about a second.
+
+Getting `bl.c` through the compiler required only period-honest changes to the C: no
+varargs (hand-rolled number printing), no `jmp_buf` (bare `int` buffers; `setjmp` only in
+the ANSI-restricted forms — which are exactly the forms a stack-machine code generator
+can honour), member names prefixed V7-style, and the Lisp `nil` spelled `nilo` in C
+because the compiler uses its own `nil` to mean "no name here".
 
 ### It generates code
 

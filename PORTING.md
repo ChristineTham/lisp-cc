@@ -166,6 +166,23 @@ parse tree → typed semantic form. What is still absent is code generation.
 | `fork` / `wait` | Used only by `startcc` in [fst.l:172](fst.l:172). Stubbed |
 | `asm.l` | Code generation. Not reconstructible — see [`framework/asm.l`](framework/asm.l) |
 
+## The K&R extensions
+
+The compiler grew from Tiny C to working K&R coverage, every step demanded by real code
+and marked EXTENSION at the site: `long`/`unsigned`/`short`/`signed` folded to the 8-byte
+`int` in the scanner (they must *be* `int` — `semp.l` compares types with `eq`), calls
+through function pointers including `(*p->f)()` and dispatch tables, file-scope
+initialised data, the conditional operator, `goto` and labels, local initialisers
+desugared to assignments, relational pointer comparison, typedef names opening
+declarations, chained `case` labels, `static` linkage, and the 32/64-bit libc boundary
+(`sxtw` after calls to a named list of 32-bit-returning externals — `setjmp` proves the
+scheme, since both of its returns land on the fix-up instruction).
+
+Deliberately absent: floats (`bl.c` has none), struct assignment and by-value passing,
+bitfields, varargs (Apple arm64 passes them on the stack; the headers simply do not
+declare `printf`), and `#include` of *system* headers — those are ANSI and no K&R
+compiler can read them, which is why [`include/`](include/) exists.
+
 ## What runs
 
 ```bash
