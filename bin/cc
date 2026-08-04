@@ -42,8 +42,13 @@ cc -E -nostdinc "-I$ROOT/include" -D__TINYC__ "$src" > "$work/$base.i" || exit 1
 
 # 2. compile (the Lisp compiler; must run from the repository root so
 #    the loads resolve)
-(cd "$ROOT" && printf '(load "lib/franz.l")(load (quote fst))(load (quote framework/asm))\n(c:compile "%s" "%s")\n' \
-	"$work/$base.i" "$work/$base.s" | "$LISP") > "$work/$base.log" 2>&1
+case $(uname -s) in
+Darwin) TGT=macos ;;
+*)      TGT=linux ;;
+esac
+
+(cd "$ROOT" && printf '(load "lib/franz.l")(load (quote fst))(load (quote framework/asm))\n(a:settarget (quote %s))(c:compile "%s" "%s")\n' \
+	"$TGT" "$work/$base.i" "$work/$base.s" | "$LISP") > "$work/$base.log" 2>&1
 
 if grep -q 'failed:' "$work/$base.log"; then
 	grep -vE 'skipping missing|^cfasl|^PC-LISP|^-->|^	*$|^ *t$' "$work/$base.log" >&2

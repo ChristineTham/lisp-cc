@@ -40,6 +40,15 @@
 ; Output
 ;-----------------------------------------------------------------------
 
+; TARGET.  'macos (Mach-O) or 'linux (ELF), both arm64.  The ABI is
+; AAPCS64 either way; what differs is spelling -- the underscore on
+; symbol names, section directives, page-relative addressing syntax,
+; and whether .comm alignment is a power of two (Mach-O) or bytes
+; (ELF).  bin/cc sets this from uname via (a:settarget 'linux).
+(setq a:target 'macos)
+
+(def a:settarget (lambda (x) (setq a:target x)))
+
 (setq a:port nil)			; nil means standard output
 (setq a:strings nil)			; (label . text) for string literals
 (setq a:labno 0)
@@ -63,7 +72,10 @@
 			(t (terpr)))
 		(return nil))))
 
-(def a:name (lambda (v) (concat '_ v)))
+(def a:name (lambda (v)
+	(cond
+		((eq a:target 'macos) (concat '_ v))
+		(t v))))
 
 (def a:newlab (lambda nil
 	(setq a:labno (add1 a:labno))
@@ -78,8 +90,23 @@
 ; discarding. .comm takes an alignment as a power of two.
 
 (def a:globl (lambda (v) (a:out "	.globl	" (a:name v))))
-(def a:comm  (lambda (v s) (a:out "	.comm	" (a:name v) "," s "," (a:log2 s))))
-(def a:lcomm (lambda (v s) (a:out "	.lcomm	" (a:name v) "," s "," (a:log2 s))))
+; Mach-O .comm alignment is a power of two; ELF takes bytes.
+(def a:commalign (lambda (sz)
+	(cond
+		((eq a:target 'macos) (a:log2 sz))
+		((greaterp sz 7) 8)
+		(t sz))))
+
+(def a:comm  (lambda (v s) (a:out "	.comm	" (a:name v) "," s "," (a:commalign s))))
+; ELF's .lcomm takes no alignment operand; spell it .local + .comm,
+; which is what gas produces for a static object anyway.
+(def a:lcomm (lambda (v s)
+	(cond
+		((eq a:target 'macos)
+			(a:out "	.lcomm	" (a:name v) "," s "," (a:commalign s)))
+		(t
+			(a:out "	.local	" (a:name v))
+			(a:out "	.comm	" (a:name v) "," s "," (a:commalign s))))))
 
 (def a:log2 (lambda (n)
 	(cond
@@ -171,6 +198,25 @@
 			(eq (cadr d) 'extern)
 			(not (eq (car (caddr d)) 'ftn-ret)))))))
 
+; page-relative address of a symbol into x0, per target syntax
+(def a:pageaddr (lambda (n)
+	(cond
+		((eq a:target 'macos)
+			(a:out "	adrp	x0, " n "@PAGE")
+			(a:out "	add	x0, x0, " n "@PAGEOFF"))
+		(t
+			(a:out "	adrp	x0, " n)
+			(a:out "	add	x0, x0, :lo12:" n)))))
+
+(def a:gotaddr (lambda (n)
+	(cond
+		((eq a:target 'macos)
+			(a:out "	adrp	x0, " n "@GOTPAGE")
+			(a:out "	ldr	x0, [x0, " n "@GOTPAGEOFF]"))
+		(t
+			(a:out "	adrp	x0, :got:" n)
+			(a:out "	ldr	x0, [x0, :got_lo12:" n "]")))))
+
 (def a:slot (lambda (n)
 	(prog (l)
 		(do ((x a:frametab (cdr x)))
@@ -198,12 +244,8 @@
 			; case.  The linker rejects direct fixups against it.
 			((eq op 'global)
 				(cond
-					((a:externdata (caddr e))
-						(a:out "	adrp	x0, " (a:name (caddr e)) "@GOTPAGE")
-						(a:out "	ldr	x0, [x0, " (a:name (caddr e)) "@GOTPAGEOFF]"))
-					(t
-						(a:out "	adrp	x0, " (a:name (caddr e)) "@PAGE")
-						(a:out "	add	x0, x0, " (a:name (caddr e)) "@PAGEOFF"))))
+					((a:externdata (caddr e)) (a:gotaddr (a:name (caddr e))))
+					(t (a:pageaddr (a:name (caddr e))))))
 			; (-> type base offset): the object at base + offset
 			((eq op '|->|)
 				(a:val (caddr e))
@@ -310,8 +352,7 @@
 	(prog (l)
 		(setq l (a:newlab))
 		(setq a:strings (nconc a:strings (ncons (cons l s))))
-		(a:out "	adrp	x0, " l "@PAGE")
-		(a:out "	add	x0, x0, " l "@PAGEOFF")
+		(a:pageaddr l)
 		(return nil))))
 
 ;-----------------------------------------------------------------------
@@ -851,7 +892,10 @@
 	(prog (a:port)
 		(setq a:port (cond ((null file) nil) (t (fileopen file "w"))))
 		(setq a:strings nil a:labno 0 a:caselabs nil)
-		(a:out "	.section	__TEXT,__text,regular,pure_instructions")
+		(a:out (cond
+			((eq a:target 'macos)
+				"	.section	__TEXT,__text,regular,pure_instructions")
+			(t "	.text")))
 		(do ((l defs (cdr l)))
 			((null l))
 			(and (eq (caar l) 'function-definition) (a:function (car l))))
@@ -868,7 +912,10 @@
 				(t (a:comm (car g) (c:sizeof (caddr g))))))
 		(cond
 			(a:strings
-				(a:out "	.section	__TEXT,__cstring,cstring_literals")
+				(a:out (cond
+					((eq a:target 'macos)
+						"	.section	__TEXT,__cstring,cstring_literals")
+					(t "	.section	.rodata")))
 				(do ((l a:strings (cdr l)))
 					((null l))
 					(a:label (caar l))
@@ -886,12 +933,17 @@
 (def a:datadef (lambda (g)
 	(prog (n ty)
 		(setq n (car g) ty (caddr g))
-		(a:out "	.section	__DATA,__data")
+		(a:out (cond
+			((eq a:target 'macos) "	.section	__DATA,__data")
+			(t "	.data")))
 		(a:out "	.p2align	" (a:log2 (a:align ty)))
 		(or (eq (cadr g) 'static) (a:out "	.globl	" (a:name n)))
 		(a:label (a:name n))
 		(a:initval ty (cadddr g))
-		(a:out "	.section	__TEXT,__text,regular,pure_instructions")
+		(a:out (cond
+			((eq a:target 'macos)
+				"	.section	__TEXT,__text,regular,pure_instructions")
+			(t "	.text")))
 		(return nil))))
 
 (def a:zero (lambda (n)

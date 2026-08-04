@@ -25,7 +25,7 @@ BLCFLAGS = -std=gnu89 -O2 -fwrapv -fno-builtin -nostdinc -Iinclude \
 	-Wno-deprecated-non-prototype -Wno-return-type \
 	-Wno-incompatible-library-redeclaration
 
-.PHONY: all interp test test-bl test-cc test-cc-bl test-all bootstrap repl repl-bl clean
+.PHONY: all interp test test-bl test-cc test-cc-bl test-elf test-all bootstrap repl repl-bl clean
 
 all: interp $(BL)
 
@@ -69,7 +69,13 @@ test-cc: $(LISP)
 test-cc-bl: $(BL)
 	@test/run-cc.sh $(BL)
 
-test-all: test test-bl test-cc test-cc-bl
+# The Linux/arm64 target, checked as far as a Mac can: every program
+# compiled for ELF and assembled by clang's aarch64-linux assembler.
+# Linking and running need real Linux hardware.
+test-elf: $(BL)
+	@test/run-elf.sh $(BL)
+
+test-all: test test-bl test-cc test-cc-bl test-elf
 
 # The self-hosting proof: the compiler builds its own interpreter, the
 # result passes every suite, and recompiling through it reproduces the
