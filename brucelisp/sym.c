@@ -17,7 +17,7 @@ nameof(o)
 	switch(o->t){
 	case SYM: return NM(o);
 	case STR: return o->u.str;
-	case FIX: numstr(nmbuf, o->u.i); return nmbuf;
+	case FIX: sprintf(nmbuf, "%ld", o->u.i); return nmbuf;
 	}
 	err("no print name", o);
 	return "";

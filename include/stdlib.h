@@ -3,6 +3,7 @@
 #define TC_STDLIB_H
 
 extern char *malloc();
+extern long atol();
 extern long strtol();
 
 #if defined(__TINYC__)

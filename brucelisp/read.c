@@ -143,9 +143,10 @@ rdtok(c)
 		if(n == 1 && b[0] == '.')
 			return dot;
 		if(b[0]=='-' ? n>1 : (b[0]>='0' && b[0]<='9')){
-			v = strtol(b, &e, 10);
+			for(e = b + (b[0]=='-'); *e >= '0' && *e <= '9'; e++)
+				;
 			if(*e == 0)
-				return fix(v);
+				return fix(atol(b));
 		}
 	}
 	return intern(b);

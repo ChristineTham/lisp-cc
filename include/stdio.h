@@ -39,4 +39,16 @@ extern int fputs();
 extern int fflush();
 extern int ungetc();
 
+/* The printf family, for clang only: it must see real varargs
+ * prototypes, or an implicit call would pass arguments where the host
+ * ABI does not look for them.  The 1987 compiler never sees these --
+ * under -lv7 it gets the v7 library's own printf, built on a
+ * register-file convention instead of varargs (libv7/README), and
+ * against this header it has no printf at all. */
+#ifndef __TINYC__
+extern int printf(const char *, ...);
+extern int fprintf(FILE *, const char *, ...);
+extern int sprintf(char *, const char *, ...);
+#endif
+
 #endif

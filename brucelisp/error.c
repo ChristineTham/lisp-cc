@@ -13,17 +13,10 @@ char errbuf[256];
 
 /* --------------------------------------------------------------- errors */
 
-/*
- * the printf family is off limits here: varargs cross the 32/64 bit
- * int boundary in ways a k&r compiler cannot see, so messages are put
- * together by hand from fputs, putc and a number printer.
- */
 diag(s)
 	char *s;
 {
-	fputs("bl: ", stderr);
-	fputs(s, stderr);
-	putc('\n', stderr);
+	fprintf(stderr, "bl: %s\n", s);
 }
 
 err(s, o)

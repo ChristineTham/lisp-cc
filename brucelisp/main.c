@@ -3,6 +3,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <setjmp.h>
 #include "bl.h"
 
@@ -35,7 +36,7 @@ main(argc, argv)
 		for(;;){
 			o = rd();
 			if(o == eofo)
-				return 0;
+				exit(0);	/* not return: v7 stdio flushes in exit */
 			ev(o);
 		}
 	}

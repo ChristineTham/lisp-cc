@@ -20,13 +20,29 @@ al(n)
 	return p;
 }
 
+/*
+ * cells come from malloc a page at a time, bibop style, the way
+ * franz carved its heap.  a lisp with no collector that asked
+ * malloc for every cons would make v7's first-fit allocator walk
+ * its whole arena once per cell.
+ */
+#define NCELL 4096
+
 O *
 mk(t)
 	int t;
 {
+	static O *pool;
+	static int npool;
 	O *o;
 
-	o = (O *)al(sizeof(O));
+	if(npool == 0){
+		pool = (O *)al(NCELL * sizeof(O));
+		npool = NCELL;
+	}
+	o = pool;
+	pool++;
+	npool--;
 	o->t = t;
 	return o;
 }

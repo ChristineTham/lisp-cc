@@ -3,45 +3,7 @@
  */
 
 #include <stdio.h>
-#include <stdlib.h>
 #include "bl.h"
-
-pnum(f, n)
-	FILE *f;
-	long n;
-{
-	if(n < 0){
-		putc('-', f);
-		n = -n;
-	}
-	if(n > 9)
-		pnum(f, n/10);
-	putc('0' + n%10, f);
-}
-
-numstr(b, n)
-	char *b;
-	long n;
-{
-	char t[24];
-	int i, j;
-
-	i = 0;
-	j = 0;
-	if(n < 0){
-		b[j++] = '-';
-		n = -n;
-	}
-	if(n == 0)
-		t[i++] = '0';
-	while(n > 0){
-		t[i++] = '0' + n%10;
-		n = n/10;
-	}
-	while(i > 0)
-		b[j++] = t[--i];
-	b[j] = 0;
-}
 
 /* -------------------------------------------------------------- printer */
 
@@ -50,17 +12,25 @@ FILE *op;
 needbar(s)
 	char *s;
 {
-	char *p, *e;
+	char *e;
 
 	if(*s == 0)
 		return 1;
-	for(p = s; *p; p++)
-		if(term(*p) || *p=='|' || *p=='\\')
+	for(e = s; *e; e++)
+		if(term(*e) || *e=='|' || *e=='\\')
 			return 1;
 	if(*s == '.' && s[1] == 0)
 		return 1;
-	strtol(s, &e, 10);
-	return *e == 0;
+	/* a sign and digits and nothing else would read back as a number */
+	e = s;
+	if(*e == '-' || *e == '+')
+		e++;
+	if(*e == 0)
+		return 0;
+	for( ; *e; e++)
+		if(*e < '0' || *e > '9')
+			return 0;
+	return 1;
 }
 
 pratom(o, q)
@@ -71,7 +41,7 @@ pratom(o, q)
 
 	switch(o->t){
 	case FIX:
-		pnum(op, o->u.i);
+		fprintf(op, "%ld", o->u.i);
 		return;
 	case STR:
 		if(!q){

@@ -2,12 +2,14 @@
  * sbrk -- the floor under malloc.
  *
  * On the PDP-11 this was a system call that moved the program
- * break.  Here the break moves through a static arena instead;
- * eight megabytes is more memory than the machine v7 shipped on
- * could address, and malloc above this line is the 1979 code
- * unchanged.  Failure returns -1 exactly as brk(2) did.
+ * break.  Here the break moves through a static arena instead,
+ * and malloc above this line is the 1979 code unchanged.  The
+ * arena is 256 megabytes -- absurd by v7 lights, but the biggest
+ * customer is a Lisp interpreter that never frees a cons, hosting
+ * a compiler over files a pdp-11 could not hold either.  Untouched
+ * pages cost nothing.  Failure returns -1 exactly as brk(2) did.
  */
-#define	NARENA	(8*1024*1024/sizeof(long))
+#define	NARENA	(256*1024*1024/sizeof(long))
 
 static long arena[NARENA];
 static char *brkp;

@@ -74,8 +74,9 @@ rewritten here in C, in the idiom of their neighbours:
 			 No v7 program prints fifteen values in one
 			 call.
 	gen/sbrk.c	 was a system call.  The break now moves
-			 through a static eight-megabyte arena; the
-			 1979 malloc above it is untouched.
+			 through a static arena -- 256 megabytes,
+			 sized for a Lisp that never frees a cons --
+			 and the 1979 malloc above it is untouched.
 	gen/exit.c	 was cuexit.s: _cleanup(), then the host's
 			 _exit.  NOTE: v7's crt0 called exit when
 			 main returned, so buffers always flushed.

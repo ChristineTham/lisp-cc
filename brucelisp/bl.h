@@ -84,7 +84,7 @@ extern O *intern();
 extern int err(), diag();
 
 /* print.c */
-extern int needbar(), pratom(), pr(), pnum(), numstr();
+extern int needbar(), pratom(), pr();
 
 /* read.c */
 extern int rdc(), unrdc(), term(), skip();
