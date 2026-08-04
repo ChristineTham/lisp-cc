@@ -122,9 +122,16 @@
 (def c:boolsem (lambda (op left right)
 	(list nil op c:typebool (c:makebool (cdr left)) (c:makebool (cdr right)))))
 
+; EXTENSION, not 1987: pointers of one type compare with < <= > >= as
+; well as == != -- K&R has it, and p >= s is how every string walk ends.
+; The generated compare is signed, which is sound here because user
+; space addresses on both targets keep bit 63 clear.
 (def c:compsem (lambda (op left right)
-	(prog (ltype)
-		(setq ltype (caddr left))
+	(prog (ltype rtype)
+		(setq ltype (caddr left) rtype (caddr right))
+		(cond
+			((and (eq ltype rtype) (eq (car ltype) 'ptr-to))
+				(return (list nil op c:typebool (cdr left) (cdr right)))))
 		(setq
 			left (c:convint left c:badcomp)
 			right (c:convint right c:badcomp))

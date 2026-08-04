@@ -108,6 +108,17 @@
 		(and (greaterp c3 0) (a:out "	movk	" r ", #" c3 ", lsl #48"))
 		(return nil))))
 
+; arm64 add/sub immediates stop at 4095; anything larger is built in
+; x16, the platform scratch register.  Frames get big fast here -- one
+; JBLEN buffer is a kilobyte.
+
+(def a:addsub (lambda (ins dst src n)
+	(cond
+		((greaterp n 4095)
+			(a:imm "x16" n)
+			(a:out "	" ins "	" dst ", " src ", x16"))
+		(t (a:out "	" ins "	" dst ", " src ", #" n)))))
+
 (def a:push (lambda nil (a:out "	str	x0, [sp, #-16]!")))
 (def a:pop  (lambda (r) (a:out "	ldr	" r ", [sp], #16")))
 
@@ -150,6 +161,16 @@
 		(setq a:framesize (c:align off 0 16))
 		(return a:framesize))))
 
+; extern data: declared extern here, defined in another image
+(def a:externdata (lambda (n)
+	(prog (d)
+		(setq d (get n 'c:global))
+		(return (and
+			(dtpr d)
+			(eq (car d) 'var)
+			(eq (cadr d) 'extern)
+			(not (eq (car (caddr d)) 'ftn-ret)))))))
+
 (def a:slot (lambda (n)
 	(prog (l)
 		(do ((x a:frametab (cdr x)))
@@ -170,17 +191,26 @@
 				(setq s (a:slot (caddr e)))
 				(cond
 					((null s) (c:error "asm: no frame slot for" (caddr e)))
-					(t (a:out "	sub	x0, x29, #" (cadddr s)))))
+					(t (a:addsub "sub" "x0" "x29" (cadddr s)))))
+			; data DEFINED in this file is addressed directly; data that
+			; only an extern declaration vouches for lives in some dylib
+			; and must come through the GOT -- __stderrp is the canonical
+			; case.  The linker rejects direct fixups against it.
 			((eq op 'global)
-				(a:out "	adrp	x0, " (a:name (caddr e)) "@PAGE")
-				(a:out "	add	x0, x0, " (a:name (caddr e)) "@PAGEOFF"))
+				(cond
+					((a:externdata (caddr e))
+						(a:out "	adrp	x0, " (a:name (caddr e)) "@GOTPAGE")
+						(a:out "	ldr	x0, [x0, " (a:name (caddr e)) "@GOTPAGEOFF]"))
+					(t
+						(a:out "	adrp	x0, " (a:name (caddr e)) "@PAGE")
+						(a:out "	add	x0, x0, " (a:name (caddr e)) "@PAGEOFF"))))
 			; (-> type base offset): the object at base + offset
 			((eq op '|->|)
 				(a:val (caddr e))
 				(cond
 					((and (fixp (cadddr e)) (zerop (cadddr e))) nil)
 					((fixp (cadddr e))
-						(a:out "	add	x0, x0, #" (cadddr e)))
+						(a:addsub "add" "x0" "x0" (cadddr e)))
 					(t
 						(a:push)
 						(a:val (cadddr e))
@@ -214,12 +244,28 @@
 			((memq op '(local arg global))
 				(a:addr e)
 				(a:load ty))
+			; an object of function type has no contents to load: its
+			; value IS its address.  (*p->fn)(x) reaches here as a ->
+			; node of ftn-ret type, and loading 8 bytes from the entry
+			; point would hand blr an instruction word.
+			((and (eq op '|->|) (eq (car ty) 'ftn-ret))
+				(a:addr e))
 			((eq op '|->|)
 				(a:addr e)
 				(a:load ty))
 			((eq op 'u&) (a:addr (caddr e)))
-			; char in an int context
-			((eq op 'rchar) (a:addr (caddr e)) (a:out "	ldrsb	x0, [x0]"))
+			; char in an int context.  When the operand is an object,
+			; fetch its byte; when it is already a value -- a call result
+			; squeezed through a (char) cast, say -- the byte is the low
+			; end of x0 and only the sign extension is owed.
+			((eq op 'rchar)
+				(cond
+					((memq (car (caddr e)) '(local arg global |->|))
+						(a:addr (caddr e))
+						(a:out "	ldrsb	x0, [x0]"))
+					(t
+						(a:val (caddr e))
+						(a:out "	sxtb	x0, w0"))))
 			((eq op 'sxtchar) (a:val (caddr e)))
 			((eq op '|=|) (a:assign e))
 			((eq op 'lchar) (a:assign e))
@@ -669,30 +715,51 @@
 		(a:label a:brklab)
 		(return nil))))
 
-; Walk the switch body assigning a label to every case and default, and
-; hang it on the statement so a:stat can emit it in place.
+; Walk the switch body assigning a label to every case and default.
+; Labels CHAIN in C -- case FIX: case STR: return o; parses as a case
+; whose body is another case -- so after recording one the walk must
+; dive into its body for the next, or the inner labels silently vanish
+; from the dispatch and those values fall through to default.  a:stat
+; needs no such care: emitting the outer label emits the body, which
+; emits the inner label, and the cascade lands on the shared statement.
 (def a:cases (lambda (body)
-	(prog (l r)
-		(setq l (cond ((eq (car body) '|{|) (cadddr body)) (t (ncons body))))
-		(do ((x l (cdr x)) (s))
-			((null x))
-			(setq s (car x))
-			(cond
-				((eq (car s) 'case)
-					(setq r (nconc r (ncons (cons (cadddr s) (a:caselab s))))))))
-		(return r))))
-
-; NOTE: a (return) here would return from the do, not from a:dflt -- do
-; is itself a prog-like block -- so the label has to come back in a
-; variable. Getting this wrong silently sends every unmatched switch to
-; the break label instead of to default.
-(def a:dflt (lambda (body)
-	(prog (l r)
+	(prog (l r s)
 		(setq l (cond ((eq (car body) '|{|) (cadddr body)) (t (ncons body))))
 		(do ((x l (cdr x)))
 			((null x))
-			(and (null r) (eq (caar x) 'default)
-				(setq r (a:caselab (car x)))))
+			(setq s (car x))
+		chain
+			(cond
+				((null s) nil)
+				((eq (car s) 'case)
+					(setq r (nconc r (ncons (cons (cadddr s) (a:caselab s)))))
+					(setq s (car (cddddr s)))
+					(go chain))
+				((eq (car s) 'default)
+					(setq s (cadddr s))
+					(go chain))))
+		(return r))))
+
+; NOTE: a (return) inside the do would return from the do, not from
+; a:dflt -- do is itself a prog-like block -- so the label comes back in
+; a variable. Getting this wrong silently sends every unmatched switch
+; to the break label instead of to default.
+(def a:dflt (lambda (body)
+	(prog (l r s)
+		(setq l (cond ((eq (car body) '|{|) (cadddr body)) (t (ncons body))))
+		(do ((x l (cdr x)))
+			((null x))
+			(setq s (car x))
+		chain
+			(cond
+				((null s) nil)
+				((eq (car s) 'default)
+					(or r (setq r (a:caselab s)))
+					(setq s (cadddr s))
+					(go chain))
+				((eq (car s) 'case)
+					(setq s (car (cddddr s)))
+					(go chain))))
 		(return r))))
 
 ; One label per case statement. The dispatch is emitted before the body,
@@ -750,7 +817,7 @@
 		(a:out "	stp	x29, x30, [sp, #-16]!")
 		(a:out "	mov	x29, sp")
 		(and (greaterp a:framesize 0)
-			(a:out "	sub	sp, sp, #" a:framesize))
+			(a:addsub "sub" "sp" "sp" a:framesize))
 		; main receives argc as a C int -- 32 bits, upper half of x0
 		; undefined.  Everything else in this world is 64-bit.
 		(and (eq n 'main) args
@@ -908,5 +975,13 @@
 				(princ " error(s)")
 				(terpr)
 				(return nil)))
+		(setq c:errcount 0)
 		(a:gen d out)
+		(cond
+			((greaterp c:errcount 0)
+				(princ "code generation failed: ")
+				(princ c:errcount)
+				(princ " error(s)")
+				(terpr)
+				(return nil)))
 		(return t))))

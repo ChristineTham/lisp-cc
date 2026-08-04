@@ -25,7 +25,7 @@ BLCFLAGS = -std=gnu89 -O2 -fwrapv -fno-builtin -nostdinc -Iinclude \
 	-Wno-deprecated-non-prototype -Wno-return-type \
 	-Wno-incompatible-library-redeclaration
 
-.PHONY: all interp test test-bl test-cc test-cc-bl test-all repl repl-bl clean
+.PHONY: all interp test test-bl test-cc test-cc-bl test-all bootstrap repl repl-bl clean
 
 all: interp $(BL)
 
@@ -70,6 +70,12 @@ test-cc-bl: $(BL)
 	@test/run-cc.sh $(BL)
 
 test-all: test test-bl test-cc test-cc-bl
+
+# The self-hosting proof: the compiler builds its own interpreter, the
+# result passes every suite, and recompiling through it reproduces the
+# assembly byte for byte. See test/bootstrap.sh.
+bootstrap: all
+	@test/bootstrap.sh
 
 repl: $(LISP)
 	@$(LISP) lib/boot.l

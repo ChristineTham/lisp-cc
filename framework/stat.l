@@ -267,8 +267,12 @@
 	pdecls
 		(c:get c)
 		(c:unget c)
+		; K&R parameter declarations open with a type -- including a
+		; typedef name: cons(a, d) O *a, *d; is the common case in a
+		; program that typedefs its one structure.
 		(cond
-			((c:in 'c:local-decl-head-tokens c)
+			((or (c:in 'c:local-decl-head-tokens c)
+			     (and (c:ident c) (c:in 'c:typedefed c)))
 				(c:decl 'at-arg)
 				(go pdecls)))
 		; Any parameter with no declaration defaults to int.
