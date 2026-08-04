@@ -1,7 +1,7 @@
 #!/bin/sh
 # cc -- a Unix v7 flavoured driver for the 1987 Tiny C compiler.
 #
-#	bin/cc [-S] [-o out] file.c [more.c ...] [more.s ...]
+#	bin/cc [-c] [-S] [-o out] [-lv7] file.c [more.c ...] [more.s ...]
 #
 # Pipeline, leaning on the system toolchain everywhere below assembly:
 #
@@ -12,13 +12,18 @@
 # host.  The preprocessor gets -nostdinc -Iinclude, so only this
 # repository's headers are visible -- system headers are ANSI and no
 # K&R compiler can read them.  -D__TINYC__ lets the shared headers tell
-# the two compilers apart.
+# the two compilers apart.  -lv7 compiles against the v7 C library
+# instead: libv7's own stdio.h and ctype.h first on the include path,
+# libv7.a on the link line.
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 LISP=${TCLISP:-$ROOT/brucelisp/bl}
 
 out=
 sflag=
+cflag=
+v7inc=
+v7lib=
 srcs=
 extra=
 
@@ -26,6 +31,8 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 	-o) out=$2; shift 2 ;;
 	-S) sflag=1; shift ;;
+	-c) cflag=1; shift ;;
+	-lv7) v7inc="-I$ROOT/libv7/include"; v7lib="$ROOT/libv7/libv7.a"; shift ;;
 	*.c) srcs="$srcs $1"; shift ;;
 	*.s) extra="$extra $1"; shift ;;
 	*) echo "cc: unknown argument: $1" >&2; exit 2 ;;
@@ -46,7 +53,7 @@ asms=
 for src in $srcs; do
 	base=$(basename "$src" .c)
 
-	cc -E -nostdinc "-I$ROOT/include" -D__TINYC__ "$src" > "$work/$base.i" || exit 1
+	cc -E -nostdinc $v7inc "-I$ROOT/include" -D__TINYC__ "$src" > "$work/$base.i" || exit 1
 
 	(cd "$ROOT" && printf '(load "lib/franz.l")(load (quote fst))(load (quote framework/asm))\n(a:settarget (quote %s))(c:compile "%s" "%s")\n' \
 		"$TGT" "$work/$base.i" "$work/$base.s" | "$LISP") > "$work/$base.log" 2>&1
@@ -61,8 +68,14 @@ for src in $srcs; do
 		[ -n "$out" ] && exit 0		# -S -o names exactly one output
 		continue
 	fi
+	if [ -n "$cflag" ]; then
+		cc -c "$work/$base.s" -o "${out:-$base.o}"
+		[ -n "$out" ] && exit 0		# -c -o names exactly one output
+		continue
+	fi
 	asms="$asms $work/$base.s"
 done
 [ -n "$sflag" ] && exit 0
+[ -n "$cflag" ] && exit 0
 
-exec cc $asms $extra -lm -o "${out:-a.out}"
+exec cc $asms $extra $v7lib -lm -o "${out:-a.out}"

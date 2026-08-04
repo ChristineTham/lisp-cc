@@ -32,7 +32,10 @@ for src in test/cc/*.c; do
 	wantout=$(sed -n 's|.*/\* *OUTPUT  *\(.*\) \*/.*|\1|p' "$src" | head -1)
 	[ -n "$want" ] || want=0
 
-	if ! TCLISP="$LISP" bin/cc -o "$WORK/$name" "$src" 2> "$WORK/$name.err"; then
+	v7=
+	grep -q 'V7LIB' "$src" && v7=-lv7
+
+	if ! TCLISP="$LISP" bin/cc $v7 -o "$WORK/$name" "$src" 2> "$WORK/$name.err"; then
 		echo "  FAIL  $name -- did not compile"
 		head -4 "$WORK/$name.err" | sed 's/^/          /'
 		fail=$((fail + 1))

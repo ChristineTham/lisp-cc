@@ -1,0 +1,112 @@
+libv7 -- the Unix v7 C library, compiled by the 1987 compiler
+=============================================================
+
+This directory holds the C library of Seventh Edition Unix (Bell
+Laboratories, 1979), taken from the v7unix mirror of the Henry
+Spencer tape (github.com/v7unix/v7unix, usr/src/libc and
+usr/include), and compiled -- every module of it -- by the Lisp
+compiler in this repository, through ../bin/cc.
+
+	make		builds libv7.a
+	cc -lv7 x.c	compiles a program against it
+
+A program compiled with -lv7 gets the 1979 stdio: the real struct
+_iobuf, the real getc and putc macros expanded and compiled as v7
+shipped them, _filbuf and _flsbuf doing the buffering, the 1979
+malloc running the storage arena, doscan parsing scanf formats.
+The host C library is underneath, but only at the floor: the fd
+system calls and the floating-point primitives.
+
+LAYOUT
+
+	include/	stdio.h ctype.h errno.h math.h
+	stdio/		the standard i/o package
+	gen/		strings, ctype, conversions, malloc, qsort
+	libv7.a		what make builds here
+
+VERBATIM 1979 SOURCE.  These files are compiled exactly as they came
+off the tape, byte for byte:
+
+	stdio:	clrerr data doscan fdopen fgetc fgets filbuf findiop
+		flsbuf fopen fputc fputs freopen fseek ftell gcvt
+		getchar gets getw putchar puts putw rdwr rew setbuf
+		strout
+	gen:	abs atof atoi atol calloc ctype_ ecvt getenv index
+		malloc mktemp qsort rand rindex strcat strcmp strcpy
+		strlen strncat strncmp strncpy swab
+
+ADAPTATIONS.  Each is marked with a comment at the site:
+
+	include/stdio.h	 _flag and _file widen from char to int
+			 (_IORW is 0200 and char here is unsigned)
+	include/math.h	 HUGE and LOGHUGE move from the pdp-11
+			 float ceiling (1.7e38, 39) to ieee double
+			 (1.8e308, 308)
+	include/errno.h	 constants only; the extern int errno is
+			 gone -- this library does not model errno,
+			 the host keeps its own
+	stdio/endopen.c	 fopen "a" retried through creat only when
+			 errno said ENOENT; without errno a failed
+			 open always retries
+	stdio/ungetc.c	 the pushback store is skipped when the
+			 character is already there: v7 string
+			 constants were writable data, and sscanf
+			 pushing back into a string constant now
+			 hits the read-only text segment
+
+REPLACEMENTS.  The pdp-11 shipped these as assembly; they are
+rewritten here in C, in the idiom of their neighbours:
+
+	stdio/doprnt.c	 was doprnt.s.  The engine of the printf
+			 family: d o x u c s e f g, D O U, l, the
+			 - 0 flags, width, .precision and *, padding
+			 through _strout as always.  e f g go
+			 through v7's own ecvt/fcvt.
+	stdio/printf.c	 the pdp-11 versions said _doprnt(fmt,
+	stdio/fprintf.c	 &args, iop) and walked the caller's stack.
+	stdio/sprintf.c	 Arguments here travel in two register
+	stdio/scanf.c	 files, integers in x1.. and floating in
+			 d0.., so each entry names seven of each --
+			 which is exactly what fits -- and _doprnt
+			 draws from the two streams as the format
+			 directs.  Past seven of a kind lies the
+			 stack, which these functions cannot see.
+			 No v7 program prints fifteen values in one
+			 call.
+	gen/sbrk.c	 was a system call.  The break now moves
+			 through a static eight-megabyte arena; the
+			 1979 malloc above it is untouched.
+	gen/exit.c	 was cuexit.s: _cleanup(), then the host's
+			 _exit.  NOTE: v7's crt0 called exit when
+			 main returned, so buffers always flushed.
+			 Here a return from main goes to the host
+			 runtime, which flushes only its own stdio.
+			 End v7 programs with exit(n) -- real v7
+			 programs did anyway.
+
+THE FLOOR.  What the host supplies, and nothing else: open creat
+read write close lseek unlink access isatty getpid _exit, the
+environ vector, and modf/ldexp from libm.  The v7 open flags 0 1 2
+are the host's O_RDONLY O_WRONLY O_RDWR unchanged, and creat is
+still creat; nothing is translated in between.
+
+NOT TAKEN.  perror and sys_errlist (they are the voice of errno,
+which is not modeled); popen and system (fork/exec belongs to the
+shell, not this exercise); the getpw and getgr family, getpass,
+crypt, ctime and timezone; nlist, mon, mpx, l3, pkon; varargs.h,
+whose pdp-11 trick of taking &arg and walking upward cannot survive
+an abi that splits arguments across two register files.
+
+QUIRKS KEPT, because they are the period:
+
+	getw and putw move 16-bit pdp-11 words, not ints
+	toupper and tolower assume their argument is a letter
+	gets does not know how long your buffer is
+	doscan indexes _sctab[-1] when getc returns EOF
+	fopen of a missing file for "a" creates it; so did v7
+	printf %e carries a third exponent digit when ieee needs it
+
+Nothing here is a compatibility layer over the host stdio.  FILE is
+struct _iobuf, stdin is &_iob[0], and when a program compiled with
+-lv7 calls printf, the characters pass through v7's own buffers on
+their way to write(2).

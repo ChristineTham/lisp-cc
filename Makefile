@@ -24,6 +24,15 @@ BLSRC = $(wildcard brucelisp/*.c) brucelisp/bl.h
 $(BL): $(BLSRC) $(wildcard include/*.h)
 	cd brucelisp && $(MAKE)
 
+# The v7 C library, compiled by the 1987 compiler itself.
+V7LIB = libv7/libv7.a
+
+$(V7LIB): $(BL) $(wildcard libv7/*/*.c) $(wildcard libv7/include/*.h)
+	cd libv7 && $(MAKE)
+
+libv7: $(V7LIB)
+.PHONY: libv7
+
 # BruceLisp has no REPL banner and no prompt, so the suite's output
 # needs no filtering. Success is judged from the summary line.
 test: $(BL)
@@ -38,7 +47,7 @@ test: $(BL)
 # Compile C to arm64, assemble and link it with the system toolchain,
 # run it, and check what it actually did. Nothing here trusts the
 # compiler's own account of its output.
-test-cc: $(BL)
+test-cc: $(BL) $(V7LIB)
 	@test/run-cc.sh $(BL)
 
 # The Linux/arm64 target, checked as far as a Mac can: every program
@@ -77,6 +86,7 @@ repl-bl: repl
 
 clean:
 	cd brucelisp && $(MAKE) clean
+	cd libv7 && $(MAKE) clean
 	rm -f $(BLOUT) test/.last-run test/.last-run-ml echo.o myecho
 
 # ---------------------------------------------------------------------

@@ -10,3 +10,5 @@ test/.last-run-ml
 # The original VAX target (cannot be built off a VAX, but just in case)
 echo.o
 myecho
+libv7/*/*.o
+libv7/libv7.a
