@@ -197,6 +197,14 @@ every step demanded by real code and marked EXTENSION at the site:
   `.quad sym+off`), arrays sized by their initialisers (`char _ctype_[] = {...}`),
   partial initialisation zero-filled, braces around scalars — everything v7's
   `data.c` and `ctype_.c` write
+- **the v7-command idioms** — array parameters adjust to pointers (`char
+  *argv[]` then `argv++`); enum values are integral in comparison and
+  assignment; one name may be a member of any number of aggregates; the
+  two-token base `unsigned short` (folded by the scanner, zero-extending on
+  read); K&R's int/pointer interchange both ways; `sizeof(x)` keeps x's
+  declared type; a char array takes a braced string initialiser; a goto
+  label may sit against `default:`; local names are function-flat, a
+  same-type redeclaration sharing its slot; `main` returns through `exit`
 - **block-scope `static`** — a file-scope object with a hidden name (`fn.name`
   in `.bss`), reached through the scope's own entry; frame layout skips it and
   the value persists across calls, which v7's `_filbuf` buffer and the

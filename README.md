@@ -33,7 +33,7 @@ make bootstrap
 ```
 rung 1: bl0 (host cc) compiles the v7 library and every bl module
 rung 2a: bl1 runs the Lisp suite            tests run: 175   FAILURES: 0
-rung 2b: bl1 hosts the compiler             compiled and ran: 35   FAILURES: 0
+rung 2b: bl1 hosts the compiler             compiled and ran: 36   FAILURES: 0
 rung 2c: bl1 runs the maclisp subset        tests run: 33    FAILURES: 0
 rung 3: bl1 recompiles the world            all modules byte-identical
 
@@ -49,6 +49,7 @@ make test-cc     # compile C to arm64, link, RUN it, check what it did
 make test-elf    # every unit cross-assembled for Linux/arm64
 make test-ml     # the MacLisp-flavoured subset
 make libv7       # the V7 C library, compiled by the 1987 compiler
+make test-v7cmd  # the V7 user commands, compiled AND RUN
 make bootstrap   # the compiler compiles the world; fixed point
 make test-all    # everything above except bootstrap
 make repl        # interactive session with the compiler loaded
@@ -143,18 +144,38 @@ what the two arm64 register files hold — and an `sbrk` that moves the break
 through a static arena. Every departure is marked at the site and catalogued
 in [`libv7/README`](libv7/README).
 
+## The v7 commands
+
+The conformance suite is not a feature list — it is [`v7cmd/`](v7cmd/):
+**twenty-six user commands of Seventh Edition Unix**, compiled by the 1987
+compiler against the 1979 library, then run and judged. `grep` greps —
+anchors, classes, closures; `sort` puts two thousand lines in the order the
+host's sort agrees with; `diff -e` emits an ed script that replays the first
+file into the second; `od`, `cal`, `units`, `tsort`, `join`, `deroff`, `cb`
+and the rest behave. Twenty-two compile from verbatim tape source; `cat`,
+`units`, `diff` and `sort` carry marked one-line adaptations where they
+touched `fstat`, `signal` or `exec` — below this library's floor
+([`v7cmd/README`](v7cmd/README) has the list).
+
+Real 1979 programs taught the compiler its last lessons: array parameters
+adjusting to pointers, enums as integrals, one member name in several
+structs, `unsigned short` as its own base type, a goto label riding against
+`default:`, `sizeof(x)` keeping the declared type, and `main` getting the
+crt0 contract — its return value leaves through `exit`, so the 1979 stdio
+always flushes.
+
 ## Verified platforms
 
 All runs on real hardware or real arm64 VMs (Linux via Apple `container`),
 judged by executed binaries and the bootstrap fixed point — never by
 inspection:
 
-| Platform | libc / cc | Lisp suite | compile-and-run | bootstrap fixed point |
-|---|---|---|---|---|
-| macOS 15 arm64 | Apple clang 21 | 175/175 | 35/35 | ✓ byte-identical |
-| Debian 13 arm64 | glibc, gcc 14.4 | 175/175 | 35/35 | ✓ byte-identical |
-| Ubuntu 24.04 arm64 | glibc, gcc 13.3 | 175/175 | 35/35 | ✓ byte-identical |
-| Alpine 3.20 arm64 | **musl**, gcc 13.2 | 175/175 | 35/35 | ✓ byte-identical |
+| Platform | libc / cc | Lisp suite | compile-and-run | v7 commands | bootstrap fixed point |
+|---|---|---|---|---|---|
+| macOS 15 arm64 | Apple clang 21 | 175/175 | 36/36 | 34/34 | ✓ byte-identical |
+| Debian 13 arm64 | glibc, gcc 14.4 | 175/175 | 36/36 | 34/34 | ✓ byte-identical |
+| Ubuntu 24.04 arm64 | glibc, gcc 13.3 | 175/175 | 36/36 | 34/34 | ✓ byte-identical |
+| Alpine 3.20 arm64 | **musl**, gcc 13.2 | 175/175 | 36/36 | 34/34 | ✓ byte-identical |
 
 ## Repository map
 
@@ -164,10 +185,11 @@ inspection:
 | [`framework/`](framework/) | Reconstructions of the lecturer's course framework, plus the new arm64 `asm.l`. Deductions documented in [`framework/README.md`](framework/README.md) |
 | [`brucelisp/`](brucelisp/) | The Bruce Lisp interpreter |
 | [`libv7/`](libv7/) | The V7 C library |
+| [`v7cmd/`](v7cmd/) | The V7 user commands — the conformance suite |
 | [`include/`](include/) | Five K&R headers shared verbatim with clang |
 | [`bin/cc`](bin/cc) | The v7-flavoured compiler driver |
 | [`lib/`](lib/) | Franz prelude, MacLisp layer, REPL boot |
-| [`test/`](test/) | 175 Lisp tests, 35 compile-and-run C programs, 33 MacLisp tests, the ELF sweep, the bootstrap |
+| [`test/`](test/) | 175 Lisp tests, 36 compile-and-run C programs, 34 v7-command checks, 33 MacLisp tests, the ELF sweep, the bootstrap |
 | [`doc/`](doc/) | The Franz Lisp Manual (1983) |
 | [HISTORY.md](HISTORY.md) | 1987, the bulletin board, the revival, then-vs-now |
 | [PORTING.md](PORTING.md) | What was supplied, what was extended, what cannot work |

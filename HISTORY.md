@@ -371,6 +371,18 @@ statics a frame slot; they now live in `.bss` under hidden `fn.name` symbols,
 which also quietly fixed the dangling buffer v7's own `_filbuf` had been
 handed all along.
 
+**The v7 commands.** Twenty-six user commands off the same tape —
+grep, sort, diff, od, cal, units, tsort, cb, deroff and the rest —
+compiled against the 1979 library and run, judged by fixed
+expectations and by oracles: sort against the host's sort over two
+thousand keys, diff -e replayed through ed. Twenty-two build from
+verbatim source; four carry marked adaptations where they touched
+fstat, signal or exec. They taught the compiler its final K&R
+lessons — array parameters adjust to pointers, enums are integral,
+member names may be shared between structs, unsigned short is a base
+type, a goto label may lean on default:, and main's return flushes
+stdio through exit, exactly what crt0 did.
+
 ## Glossary of Franz Lisp primitives
 
 For readers who know Common Lisp but not Franz:
