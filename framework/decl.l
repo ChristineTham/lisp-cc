@@ -1,0 +1,336 @@
+; decl.l -- Tiny C declaration parser (course framework version)
+;
+; RECONSTRUCTION. The original lived at /user1/other/brucee/lib/lisp/decl.
+; See framework/README.md.
+;
+; This is deliberately close to the student's own decl.l in the repository
+; root, because that file WAS a reimplementation of this one -- writing the
+; declaration parser was the assignment. The differences are forced:
+;
+;  * No c:findtype, c:mktype or constype here. fst.l:160 loads type.l
+;    before this file, and type.l owns those. The root decl.l carries its
+;    own copies using an incompatible storage convention -- it keys the
+;    type tree as (get 'c:type m) where type.l uses (get m 'c:type) -- which
+;    is why the two files can never be loaded together.
+;
+;  * at-local and at-arg storage classes, which the root decl.l does not
+;    handle. It only ever ran at outer level; function bodies were the
+;    next assignment (its c:function is an empty stub at decl.l:132).
+;
+; Symbol table layout, fixed by how semp.l reads it:
+;
+;	c:global  (var <storage> <type>)     caddr is the type, semp.l:53
+;	c:global  (typedef <type>)
+;	c:global  (enum <value>)             semp.l:52
+;	c:local   (local <type> <offset>)    cadr is the type, semp.l:45
+;	c:arg     (arg <type> <offset>)      cadr is the type, semp.l:47
+;	c:member  (<aggtype> <type> <off>)   semp.l:100-102
+
+(setq c:left-paren '|(| c:right-paren '|)|)
+
+;-----------------------------------------------------------------------
+; Declarations
+;-----------------------------------------------------------------------
+; c:where is read as a free variable by c:declare below -- it is bound
+; here and nowhere else. This only works in a dynamically scoped Lisp,
+; and the same pattern appears at decl.l:116 in the student's version.
+
+(def c:decl (lambda (c:where)
+	(prog (s b c i c:args c:name)
+		(c:get c)
+		(setq s (cond
+			((c:in 'c:storage-classes c) c)
+			(t (c:unget c) nil)))
+		(c:get c)
+		(setq b (cond
+			((c:in 'c:base-types c) c)
+			((eq c 'enum) (c:enum))
+			((memq c '(struct union)) (c:agg c))
+			((and (c:ident c) (c:in 'c:typedefed c)) c)
+			(t (c:unget c) nil)))
+		; A declaration with no base type and no storage class is not a
+		; declaration at all; let the caller try something else.
+		(cond
+			((and (null s) (null b)) (return 'not-a-decl)))
+		(c:get c)
+		(cond
+			((eq c '|;|) (return t))
+			(t (c:unget c)))
+	loop
+		(setq c:args nil c:name nil)
+		(setq i (c:item))
+		(c:declare s b i c:name)
+		(c:get c)
+		(cond
+			((eq c '|;|) (return t))
+			((eq c '|,|) (go loop))
+			(t (c:unget c) (return t)))
+		(go loop))))
+
+; The declarator. Returns the modifier list innermost-first, and leaves
+; the declared name in c:name. Array bounds and argument lists accumulate
+; in the order c:mktype wants to apply them.
+(def c:item (lambda nil
+	(prog (c m)
+		(c:get c)
+		(cond
+			((eq c '|*|) (setq m (cons 'ptr-to (c:item))))
+			((eq c c:left-paren)
+				(setq m (c:item))
+				(insist c:right-paren))
+			((c:ident c) (setq c:name c))
+			(t (c:unget c)))
+	loop
+		(c:get c)
+		(cond
+			((eq c '|[|)
+				(setq m (cons (c:arraybound) m))
+				(insist '|]|)
+				(go loop))
+			((eq c c:left-paren)
+				(setq m (cons (c:opt-args) m))
+				(insist c:right-paren)
+				(go loop))
+			(t (c:unget c) (return m))))))
+
+; K&R parameter lists are just names -- the types come afterwards, in
+; declarations between the ')' and the '{'. Returns ftn-ret for an empty
+; list, otherwise the list of names, which c:mktype turns into ftn-ret
+; while stashing the names in c:args.
+(def c:opt-args (lambda nil
+	(prog (arglist c)
+		(c:get c)
+		(cond
+			((c:ident c) (setq arglist (ncons c)))
+			(t (c:unget c) (return 'ftn-ret)))
+	loop
+		(c:get c)
+		(cond
+			((eq c '|,|)
+				(c:get c)
+				(cond
+					((c:ident c) (nconc arglist (ncons c)) (go loop))
+					(t (c:unget c)
+					   (c:error "expected a parameter name")
+					   (return arglist))))
+			(t (c:unget c) (return arglist))))))
+
+(def c:arraybound (lambda nil
+	(prog (c)
+		(c:get c)
+		(cond
+			((eq c '|]|) (c:unget c) (return 0))
+			(t (c:unget c) (return (c:const)))))))
+
+(def insist (lambda (ch)
+	(prog (c)
+		(c:get c)
+		(cond
+			((eq c ch) (return nil))
+			(t (c:unget c) (return (c:error "expected" ch "got" c)))))))
+
+;-----------------------------------------------------------------------
+; Recording a declaration
+;-----------------------------------------------------------------------
+
+(def c:declare (lambda (s b i n)
+	(prog (c:curtype c:alignval)
+		(and (null n) (return nil))
+		(setq
+			c:curtype (cond
+				((c:in 'c:base-types b) (eval (concat 'c:type b)))
+				((c:in 'c:typedefed b) (cadr (get b 'c:global)))
+				((dtpr b) (get (cadr b) (concat 'c: (car b) 'type)))
+				((null b) c:typeint)		; K&R implicit int
+				(t (c:error "INTERNAL: no such base type" b) c:typeint))
+			c:curtype (c:mktype c:curtype i))
+		(return (cond
+			((eq s 'typedef)
+				(or (eq c:where 'at-outer)
+					(c:error "typedef must be at outer level"))
+				(c:defn n 'c:global (list 'typedef c:curtype))
+				(c:add 'c:typedefed n))
+			((eq c:where 'at-outer)
+				(and (eq s 'register)
+					(c:error "register declaration at outer level"))
+				(c:defn n 'c:global (list 'var s c:curtype)))
+			((eq c:where 'at-local)
+				(c:defn n 'c:local (list 'local c:curtype c:localoff))
+				(setq c:localoff
+					(c:align c:localoff (c:sizeof c:curtype) c:alignval))
+				(setq c:locals (cons n c:locals))
+				t)
+			((eq c:where 'at-arg)
+				; The name is already on c:args from the K&R parameter
+				; list; this fills in its type.
+				(c:defn n 'c:arg (list 'arg c:curtype 0))
+				t)
+			; A member has to be aligned BEFORE it is placed, not after:
+			; in struct { int a; char b; int c; } the char leaves the
+			; offset at 5, and c belongs at 8. Note that c:sizeof sets
+			; c:alignval as a side effect, so it must run first.
+			((eq c:where 'in-agg)
+				(prog (sz)
+					(setq sz (c:sizeof c:curtype))
+					(cond
+						((eq aggtype 'struct)
+							(setq c:offset (c:align c:offset 0 c:alignval))
+							(c:defn n 'c:member
+								(list c:aggname c:curtype c:offset))
+							(setq c:offset (sum c:offset sz)))
+						(t
+							; every union member starts at zero
+							(c:defn n 'c:member (list c:aggname c:curtype 0))
+							(setq c:offset (max c:offset sz))))
+					(setq c:structalign (max c:structalign c:alignval))
+					(return t)))
+			(t (c:error "INTERNAL: bad declaration context" c:where)))))))
+
+(def c:defn (lambda (n p v)
+	(cond
+		((null n) nil)
+		((get n p) (c:error 'identifier n "already defined"))
+		((c:ident n) (putprop n v p))
+		(t (c:error "expected an identifier, got" n)))))
+
+;-----------------------------------------------------------------------
+; enum
+;-----------------------------------------------------------------------
+
+(def c:enum (lambda nil
+	(prog (c)
+		(c:get c)
+		(return (cond
+			((eq c '|{|) (parseenum (mk-anon-name)))
+			((c:ident c)
+				(prog (nx)
+					(c:get nx)
+					(return (cond
+						((eq nx '|{|) (parseenum c))
+						(t (c:unget nx) (def-agg-enum 'enum c))))))
+			(t
+				(c:error "expected an identifier or { after enum")
+				(c:unget c)
+				(def-agg-enum 'enum (mk-anon-name))))))))
+
+(def parseenum (lambda (name)
+	(prog (c i)
+		(and (c:in 'c:enumelab name)
+			(c:error 'enum name "already defined"))
+		(setq i 0)
+	loop
+		(c:get c)
+		(cond
+			((eq c '|}|)
+				(c:add 'c:enumelab name)
+				(return (def-agg-enum 'enum name))))
+		(cond
+			((c:ident c)
+				(prog (nx)
+					(c:get nx)
+					(cond
+						((eq nx '|=|) (setq i (c:const)))
+						(t (c:unget nx))))
+				(c:defn c 'c:global (list 'enum i))
+				(setq i (add1 i)))
+			(t (c:error "expected an enumerator, got" c)))
+		(c:get c)
+		(cond
+			((eq c '|,|) (go loop))
+			((eq c '|}|)
+				(c:add 'c:enumelab name)
+				(return (def-agg-enum 'enum name)))
+			(t (c:error "expected , or } in enum, got" c) (go loop))))))
+
+;-----------------------------------------------------------------------
+; struct and union
+;-----------------------------------------------------------------------
+
+(def c:agg (lambda (aggtype)
+	(prog (c nx)
+		(c:get c)
+		(return (cond
+			((eq c '|{|) (parseagg (mk-anon-name)))
+			((c:ident c)
+				(c:get nx)
+				(cond
+					((eq nx '|{|) (parseagg c))
+					(t (c:unget nx) (def-agg-enum aggtype c))))
+			(t
+				(c:error "expected an identifier or { after" aggtype)
+				(c:unget c)
+				(def-agg-enum aggtype (mk-anon-name))))))))
+
+; aggtype is read as a free variable here and in c:declare above; it is
+; bound by c:agg, this function's caller.
+(def parseagg (lambda (aggname)
+	(prog (aggelab c:aggname c:offset c:structalign c)
+		(setq
+			aggelab (concat 'c: aggtype 'elab)
+			c:aggname (def-agg-enum aggtype aggname)
+			c:offset 0
+			c:structalign 1)
+		(and (c:in aggelab aggname)
+			(c:error aggtype aggname "already defined"))
+	loop
+		(c:get c)
+		(cond
+			((eq c '|}|)
+				(c:add aggelab aggname)
+				(rplacd (cdr c:aggname)
+					(list (c:align c:offset 0 c:structalign) c:structalign))
+				(return c:aggname))
+			((eq c 'c:eof)
+				(c:error "end of file in" aggtype aggname)
+				(return c:aggname))
+			(t (c:unget c) (c:decl 'in-agg) (go loop))))))
+
+(def mk-anon-name (lambda nil
+	(concat c:filename '|:| c:lineno)))
+
+(def def-agg-enum (lambda (aet n)
+	(prog (l p)
+		(setq p (concat 'c: aet 'type))
+		(return (cond
+			((setq l (get n p)) l)
+			(t (putprop n (setq l (list aet n)) p) l))))))
+
+;-----------------------------------------------------------------------
+; Sizes and alignment
+;-----------------------------------------------------------------------
+; VAX sizes, matching the target the course generated code for: char is 1
+; byte, everything else is a 4 byte word. c:alignval is set as a side
+; effect, which is how c:declare above learns the alignment.
+
+(def c:sizeof (lambda (typ)
+	(prog (ca x)
+		(setq ca (car typ) c:alignval 1)
+		(return (cond
+			((eq ca 'void) 0)
+			((eq ca 'char) 1)
+			((eq ca 'c:bool) (setq c:alignval 4) 4)
+			((memq ca '(ftn-ret int ptr-to enum)) (setq c:alignval 4) 4)
+			((setq x (get ca 'c:arraydim))
+				(times x (c:sizeof (cdr typ))))
+			((memq ca '(struct union))
+				(setq x (cdr typ))
+				(cond
+					((c:in (concat 'c: ca 'elab) (car x))
+						(setq c:alignval (caddr x))
+						(cadr x))
+					(t (c:error ca (car x) "is undefined") 0)))
+			(t (c:error "INTERNAL: unknown type modifier" ca) 0))))))
+
+; Round old up to a multiple of align, then add inc.
+(def c:align (lambda (old inc align)
+	(prog (tmp)
+		(and (zerop align) (setq align 1))
+		(setq tmp (mod old align))
+		(return (cond
+			((zerop tmp) (sum old inc))
+			(t (sum old inc (diff align tmp))))))))
+
+(def check-no-args (lambda nil
+	(and (dtpr c:args)
+		(c:error 'variable c:name "cannot have an argument list"))
+	t))

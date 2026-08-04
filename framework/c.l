@@ -1,0 +1,484 @@
+; c.l -- scanner and core utilities for the Tiny C compiler
+;
+; RECONSTRUCTION. The original c.l was supplied by the course and is not in
+; this repository; it lived at /user1/staff/john/ct/c and wrapped clex.o, a
+; lex-generated C scanner loaded with (cfasl). This file reimplements that
+; interface in Lisp. See framework/README.md for what is evidence and what
+; is invention.
+;
+; The interface is fixed by the call sites in decl.l, semp.l, mkrexpr.l,
+; pexpr.l, rexpr.l and frexpr.l:
+;
+;	(c:open f)	begin reading file f
+;	(c:close)	finish
+;	(c:token)	next token, or the symbol c:eof
+;	(c:get v)	next token, ASSIGNED TO THE VARIABLE v, which is
+;			not evaluated. An fexpr in the original.
+;	(c:unget x)	push token x back
+;	(c:error ...)	report an error; variadic
+;	c:filename	symbol, current file
+;	c:lineno	fixnum, current line
+;
+; Token representation, fixed by how the parsers test tokens:
+;
+;	identifier	symbol		(c:ident c) in decl.l:53
+;	keyword		symbol		(c:in 'c:ctoken c)
+;	operator	symbol		|+=| etc, compared with eq
+;	int constant	fixnum		(fixp (c:get c)) in decl.l:90
+;	char constant	fixnum		its value; char is an integer type
+;	string		Lisp string	(stringp exprtree) in semp.l:38
+;	end of file	c:eof
+
+;-----------------------------------------------------------------------
+; Sets as property lists
+;-----------------------------------------------------------------------
+; Membership is a property on the element, so testing is one plist probe.
+; fst.l and fcc.l each carry an identical copy of these three; whichever
+; loads last wins, and they agree.
+
+(def c:in (lambda (x y)
+	(and (symbolp y) (get y x))))
+
+(def c:add (lambda (x y)
+	(putprop y t x)))
+
+(def c:set (lambda (x y)
+	(do ((l y (cdr l)))
+		((null l))
+		(c:add x (car l)))))
+
+;-----------------------------------------------------------------------
+; Diagnostics
+;-----------------------------------------------------------------------
+
+(setq c:errcount 0)
+
+(def c:error (lexpr (n)
+	(prog (i)
+		(setq c:errcount (add1 c:errcount) i 1)
+		(princ c:filename) (princ ":") (princ c:lineno) (princ ": ")
+		(do () ((greaterp i n))
+			(princ (arg i))
+			(and (lessp i n) (princ " "))
+			(setq i (add1 i)))
+		(terpr)
+		(return nil))))
+
+;-----------------------------------------------------------------------
+; Character classification
+;-----------------------------------------------------------------------
+; (readc port eof) yields a one-character SYMBOL, so classification is
+; done by putting properties on those symbols. The tables are built with
+; (ascii n) rather than written as literals, because a character symbol
+; such as the atom named "0" is not the fixnum 0 and cannot be written as
+; a literal without ambiguity.
+
+(setq c:eofchar (gensym))
+
+(def c:classify (lambda nil
+	(prog (i)
+		; letters and underscore begin an identifier
+		(do ((i 97 (add1 i))) ((greaterp i 122)) (c:add 'c:alpha (ascii i)))
+		(do ((i 65 (add1 i))) ((greaterp i 90))  (c:add 'c:alpha (ascii i)))
+		(c:add 'c:alpha (ascii 95))
+		; decimal digits, with their values
+		(do ((i 48 (add1 i))) ((greaterp i 57))
+			(putprop (ascii i) (diff i 48) 'c:digval)
+			(putprop (ascii i) (diff i 48) 'c:hexval)
+			(c:add 'c:alnum (ascii i)))
+		; identifier continuation
+		(do ((i 97 (add1 i))) ((greaterp i 122)) (c:add 'c:alnum (ascii i)))
+		(do ((i 65 (add1 i))) ((greaterp i 90))  (c:add 'c:alnum (ascii i)))
+		(c:add 'c:alnum (ascii 95))
+		; hex digits a-f and A-F
+		(do ((i 97 (add1 i))) ((greaterp i 102))
+			(putprop (ascii i) (diff i 87) 'c:hexval))
+		(do ((i 65 (add1 i))) ((greaterp i 70))
+			(putprop (ascii i) (diff i 55) 'c:hexval))
+		; octal digits
+		(do ((i 48 (add1 i))) ((greaterp i 55)) (c:add 'c:octal (ascii i)))
+		; character -> code. PC-LISP has (ascii n) but no inverse, and a
+		; character constant in C is its integer value, so build the map.
+		(do ((i 1 (add1 i))) ((greaterp i 255))
+			(putprop (ascii i) i 'c:code))
+		; whitespace: space, tab, newline, return, formfeed, vertical tab
+		(c:set 'c:white (list (ascii 32) (ascii 9) (ascii 10)
+			(ascii 13) (ascii 12) (ascii 11)))
+		(setq
+			c:nl	(ascii 10)
+			c:quote	(ascii 34)		; "
+			c:tick	(ascii 39)		; '
+			c:bslash (ascii 92)		; \
+			c:hash	(ascii 35)		; #
+			c:slash	(ascii 47)		; /
+			c:star	(ascii 42))		; *
+		(return nil))))
+
+;-----------------------------------------------------------------------
+; Operators
+;-----------------------------------------------------------------------
+; The same 46 punctuators as c:chartoks in fst.l:28, listed here because
+; the scanner is loaded before those tables exist -- fcc.l:1 loads c.l as
+; its very first form. Longest match wins, so >>= beats >> beats >.
+
+(setq c:punctuators '(
+	|!| |!=| |%| |%=| |&| |&&| |&=| |(| |)|
+	|*| |*=| |+| |++| |+=| |,| |-| |--| |-=| |->| |.|
+	|/| |/=| |:| |;| |<| |<<| |<<=| |<=| |=| |==| |>|
+	|>=| |>>| |>>=| |[| |]| |^| |^=| |{| |\||
+	|\|=| |\|\|| |}| |~| |?|))
+
+;-----------------------------------------------------------------------
+; Character stream
+;-----------------------------------------------------------------------
+
+(setq c:port nil c:pushback nil c:toklist nil
+      c:filename 'stdin c:lineno 0)
+
+(def c:getc (lambda nil
+	(prog (ch)
+		(cond
+			(c:pushback
+				(setq ch (car c:pushback) c:pushback (cdr c:pushback)))
+			; c:opens scans a string: there is no port, and the pushback
+			; is the whole input. Once it is empty we are at end of file.
+			((null c:port) (return c:eofchar))
+			(t (setq ch (readc c:port c:eofchar))))
+		(and (eq ch c:nl) (setq c:lineno (add1 c:lineno)))
+		(return ch))))
+
+(def c:ungetc (lambda (ch)
+	(and (eq ch c:nl) (setq c:lineno (sub1 c:lineno)))
+	(setq c:pushback (cons ch c:pushback))
+	nil))
+
+(def c:eofp (lambda (ch) (eq ch c:eofchar)))
+
+; The integer value of a character, built by c:classify above.
+(def c:charcode (lambda (ch)
+	(or (get ch 'c:code) 0)))
+
+;-----------------------------------------------------------------------
+; Whitespace and comments
+;-----------------------------------------------------------------------
+; K&R C has /* */ only. // is C99 and is NOT accepted, deliberately.
+;
+; A # in column one is a cpp line marker. fst.l:2 runs the source through
+; /lib/cpp first, and cpp emits "# 42 file.c" to keep diagnostics pointing
+; at the original source -- which is why c:filename and c:lineno exist as
+; scanner state at all.
+
+(def c:skipspace (lambda nil
+	(prog (ch nx bol)
+		(setq bol t)
+	loop
+		(setq ch (c:getc))
+		(cond
+			((c:eofp ch) (return ch))
+			((c:in 'c:white ch)
+				(setq bol (eq ch c:nl))
+				(go loop))
+			((and bol (eq ch c:hash))
+				(c:cppline)
+				(setq bol t)
+				(go loop))
+			((eq ch c:slash)
+				(setq nx (c:getc))
+				(cond
+					((eq nx c:star) (c:comment) (setq bol nil) (go loop))
+					(t (c:ungetc nx) (return ch))))
+			(t (return ch))))))
+
+(def c:comment (lambda nil
+	(prog (ch nx)
+	loop
+		(setq ch (c:getc))
+		(cond
+			((c:eofp ch) (c:error "unterminated comment") (return nil))
+			((eq ch c:star)
+				(setq nx (c:getc))
+				(cond
+					((eq nx c:slash) (return nil))
+					(t (c:ungetc nx) (go loop))))
+			(t (go loop))))))
+
+; # 42 "foo.c"   or   #line 42 "foo.c"   or a plain #directive to ignore
+(def c:cppline (lambda nil
+	(prog (ch n name)
+		; skip to the first digit or end of line
+	skip
+		(setq ch (c:getc))
+		(cond
+			((c:eofp ch) (return nil))
+			((eq ch c:nl) (return nil))
+			((get ch 'c:digval) (c:ungetc ch))
+			(t (go skip)))
+		(setq n (c:number))
+		(and (fixp n) (setq c:lineno n))
+		; optional "filename"
+	rest
+		(setq ch (c:getc))
+		(cond
+			((c:eofp ch) (return nil))
+			((eq ch c:nl) (return nil))
+			((eq ch c:quote)
+				(setq name (c:string))
+				(setq c:filename (implode (explode name)))
+				(go rest))
+			(t (go rest))))))
+
+;-----------------------------------------------------------------------
+; Token classes
+;-----------------------------------------------------------------------
+
+; identifier or keyword -- both are plain symbols; the parsers separate
+; them with (c:ident x), which is "symbol and not in c:ctoken".
+(def c:name (lambda (ch)
+	(prog (l)
+		(setq l (ncons ch))
+	loop
+		(setq ch (c:getc))
+		(cond
+			((and (not (c:eofp ch)) (c:in 'c:alnum ch))
+				(nconc l (ncons ch))
+				(go loop))
+			(t (or (c:eofp ch) (c:ungetc ch))
+			   (return (implode l)))))))
+
+; Integer constant: decimal, 0-prefixed octal, 0x hex. Any U/L suffix is
+; accepted and discarded -- Tiny C has only int and char.
+(def c:number (lambda nil
+	(prog (ch v d)
+		(setq v 0)
+		(setq ch (c:getc))
+		(cond
+			; 0x... or 0X...
+			((and (eq ch (ascii 48)) (c:hexprefix))
+				(do ((c (c:getc) (c:getc)))
+					((or (c:eofp c) (null (setq d (get c 'c:hexval))))
+						(or (c:eofp c) (c:ungetc c)))
+					(setq v (sum (times v 16) d)))
+				(c:intsuffix)
+				(return v))
+			; 0... octal
+			((eq ch (ascii 48))
+				(do ((c (c:getc) (c:getc)))
+					((or (c:eofp c) (not (c:in 'c:octal c)))
+						(or (c:eofp c) (c:ungetc c)))
+					(setq v (sum (times v 8) (get c 'c:digval))))
+				(c:intsuffix)
+				(return v))
+			; decimal
+			(t (c:ungetc ch)
+				(do ((c (c:getc) (c:getc)))
+					((or (c:eofp c) (null (setq d (get c 'c:digval))))
+						(or (c:eofp c) (c:ungetc c)))
+					(setq v (sum (times v 10) d)))
+				(c:intsuffix)
+				(return v))))))
+
+(def c:hexprefix (lambda nil
+	(prog (ch)
+		(setq ch (c:getc))
+		(cond
+			((or (eq ch (ascii 120)) (eq ch (ascii 88))) (return t))
+			(t (or (c:eofp ch) (c:ungetc ch)) (return nil))))))
+
+(def c:intsuffix (lambda nil
+	(prog (ch)
+	loop
+		(setq ch (c:getc))
+		(cond
+			((c:eofp ch) (return nil))
+			((memq ch (list (ascii 117) (ascii 85) (ascii 108) (ascii 76)))
+				(go loop))
+			(t (c:ungetc ch) (return nil))))))
+
+; Backslash escape, shared by character and string constants.
+; K&R: \n \t \b \r \f \\ \' \" \0 and \ddd octal.
+(def c:escape (lambda nil
+	(prog (ch v n)
+		(setq ch (c:getc))
+		(cond
+			((c:eofp ch) (c:error "end of file in escape") (return 0))
+			((eq ch (ascii 110)) (return 10))	; \n
+			((eq ch (ascii 116)) (return 9))	; \t
+			((eq ch (ascii 98))  (return 8))	; \b
+			((eq ch (ascii 114)) (return 13))	; \r
+			((eq ch (ascii 102)) (return 12))	; \f
+			((eq ch (ascii 118)) (return 11))	; \v
+			((eq ch (ascii 97))  (return 7))	; \a
+			((c:in 'c:octal ch)
+				(setq v (get ch 'c:digval) n 1)
+				(do ()
+					((greaterp n 2))
+					(setq ch (c:getc))
+					(cond
+						((and (not (c:eofp ch)) (c:in 'c:octal ch))
+							(setq v (sum (times v 8) (get ch 'c:digval))
+							      n (add1 n)))
+						(t (or (c:eofp ch) (c:ungetc ch))
+						   (setq n 3))))
+				(return v))
+			(t (return (c:charcode ch)))))))
+
+; 'a' -- a character constant is an integer in C.
+(def c:charconst (lambda nil
+	(prog (ch v)
+		(setq ch (c:getc))
+		(cond
+			((c:eofp ch) (c:error "end of file in character constant") (return 0))
+			((eq ch c:bslash) (setq v (c:escape)))
+			(t (setq v (c:charcode ch))))
+		(setq ch (c:getc))
+		(or (eq ch c:tick)
+			(prog nil
+				(c:error "unterminated character constant")
+				(or (c:eofp ch) (c:ungetc ch))))
+		(return v))))
+
+; "..." -- returns a Lisp string, which is what semp.l:38 tests for.
+(def c:string (lambda nil
+	(prog (ch l)
+		(setq l nil)
+	loop
+		(setq ch (c:getc))
+		(cond
+			((c:eofp ch)
+				(c:error "unterminated string")
+				(return (c:mkstring (reverse l))))
+			((eq ch c:quote) (return (c:mkstring (reverse l))))
+			((eq ch c:bslash)
+				(setq l (cons (ascii (c:escape)) l))
+				(go loop))
+			(t (setq l (cons ch l)) (go loop))))))
+
+; PC-LISP has no constructor that takes characters to a string, so build a
+; symbol with implode and take its print name. (implode nil) is nil rather
+; than the empty symbol, so "" is special-cased.
+(def c:mkstring (lambda (chars)
+	(cond
+		((null chars) (substring "x" 1 0))
+		(t (get_pname (implode chars))))))
+
+; Longest-match punctuator. Tries three characters, then two, then one.
+(def c:punct (lambda (ch)
+	(prog (c2 c3 s)
+		(setq c2 (c:getc))
+		(cond
+			((c:eofp c2)
+				(return (c:punct1 ch))))
+		(setq c3 (c:getc))
+		(cond
+			((not (c:eofp c3))
+				(setq s (implode (list ch c2 c3)))
+				(and (c:in 'c:punctuator s) (return s))
+				(c:ungetc c3))
+			(t nil))
+		(setq s (implode (list ch c2)))
+		(and (c:in 'c:punctuator s) (return s))
+		(c:ungetc c2)
+		(return (c:punct1 ch)))))
+
+(def c:punct1 (lambda (ch)
+	(cond
+		((c:in 'c:punctuator ch) ch)
+		(t (c:error "unknown character" ch) (c:token)))))
+
+;-----------------------------------------------------------------------
+; The scanner proper
+;-----------------------------------------------------------------------
+
+(def c:scan (lambda nil
+	(prog (ch)
+		(setq ch (c:skipspace))
+		(return (cond
+			((c:eofp ch) 'c:eof)
+			((c:in 'c:alpha ch) (c:name ch))
+			((get ch 'c:digval) (c:ungetc ch) (c:number))
+			((eq ch c:quote) (c:string))
+			((eq ch c:tick) (c:charconst))
+			(t (c:punct ch)))))))
+
+; A pushback stack rather than a single slot: parseenum in decl.l:211
+; ungets a token it never read, and the expression parsers unget on every
+; failed lookahead.
+(def c:token (lambda nil
+	(prog (x)
+		(cond
+			(c:toklist
+				(setq x (car c:toklist) c:toklist (cdr c:toklist))
+				(return x))
+			(t (return (c:scan)))))))
+
+(def c:unget (lambda (x)
+	(setq c:toklist (cons x c:toklist))
+	nil))
+
+(def c:peek (lambda nil
+	(prog (x)
+		(setq x (c:token))
+		(c:unget x)
+		(return x))))
+
+; (c:get v) assigns the next token to the variable v, which is NOT
+; evaluated, and returns it. The original was an fexpr; a macro is the
+; same thing here. Every parser in this repository is written against
+; this convention -- see decl.l:14, mkrexpr.l:21, pexpr.l:16.
+(def c:get (macro (l)
+	(list 'setq (cadr l) '(c:token))))
+
+;-----------------------------------------------------------------------
+; Files
+;-----------------------------------------------------------------------
+
+(def c:open (lambda (f)
+	(prog (n)
+		(setq n (concat f))
+		(or (filestat n)
+			(return (c:error "cannot open" n)))
+		(setq
+			c:port (fileopen n "r")
+			c:filename f
+			c:lineno 1
+			c:pushback nil
+			c:toklist nil
+			c:errcount 0)
+		(return t))))
+
+(def c:close (lambda nil
+	(and c:port (close c:port))
+	(setq c:port nil c:pushback nil c:toklist nil)
+	nil))
+
+; Scan a string instead of a file. Not part of the original interface,
+; but the lecturer's (cx "char c; int i;") in bl0 implies something like
+; it existed, and it makes the compiler testable without temp files.
+(def c:opens (lambda (s)
+	(prog (chars)
+		(setq
+			c:port nil
+			c:filename 'string
+			c:lineno 1
+			c:toklist nil
+			c:errcount 0
+			c:pushback (append (explode s) (ncons c:eofchar)))
+		(return t))))
+
+;-----------------------------------------------------------------------
+; Identifiers
+;-----------------------------------------------------------------------
+; An identifier is a symbol that is not a reserved token. fst.l and fcc.l
+; both redefine this identically after loading c.l.
+
+(def c:ident (lambda (x)
+	(and
+		(symbolp x)
+		(not (c:in 'c:ctoken x)))))
+
+;-----------------------------------------------------------------------
+; Initialisation
+;-----------------------------------------------------------------------
+
+(c:classify)
+(c:set 'c:punctuator c:punctuators)
